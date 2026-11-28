@@ -290,6 +290,18 @@ pub fn is_location_map_variable<'t>(
     char_nr: usize,
     with_refs: bool,
 ) -> Option<(Node<'t>, Vec<Node<'t>>)> {
+    let found = position_to_node(main_node, line_nr, char_nr)?;
+    if found.kind() != "map_variable" {
+        return None;
+    }
+
+    let full_name = found.utf8_text(text.as_bytes()).ok()?;
+    let name = map_variable_name(full_name)?;
+    let start = found.start_position();
+    if line_nr != start.row || !(start.column..start.column + name.len()).contains(&char_nr) {
+        return None;
+    }
+
     let query_str = r#"
     [
         (map_variable) @map_variable
@@ -304,9 +316,6 @@ pub fn is_location_map_variable<'t>(
         }
     };
 
-    let found = location_within_query_match(text, main_node, &query, line_nr, char_nr)?;
-    let full_name = found.utf8_text(text.as_bytes()).unwrap_or_default();
-    let name = map_variable_name(full_name)?;
     log_dbg!(
         PARSE,
         "Location for map_variable {name} full_name {full_name}"

@@ -1773,6 +1773,89 @@ begin {
     }
 
     #[test]
+    fn test_goto_map_inside_index() {
+        let text = r#"
+begin {
+  @outer[0] = 1;
+  @inner = 0;
+  print(@outer[@inner]);
+}
+"#;
+        let result = encode_definition(document_content_setup(text, 4, 16));
+
+        assert_eq!(result["result"]["range"]["start"]["line"], 3);
+        assert_eq!(result["result"]["range"]["start"]["character"], 2);
+    }
+
+    #[test]
+    fn test_goto_macro_inside_map_index() {
+        let text = r#"
+macro key() {
+  1
+}
+
+begin {
+  @outer[0] = 1;
+  print(@outer[key()]);
+}
+"#;
+        let result = encode_definition(document_content_setup(text, 7, 16));
+
+        assert_eq!(result["result"]["range"]["start"]["line"], 1);
+        assert_eq!(result["result"]["range"]["start"]["character"], 0);
+    }
+
+    #[test]
+    fn test_reference_map_inside_index() {
+        let text = r#"
+begin {
+  @outer[0] = 1;
+  @inner = 0;
+  print(@outer[@inner]);
+}
+"#;
+        let result = encode_references(document_content_setup(text, 4, 16));
+
+        assert_eq!(result["result"].len(), 2);
+        assert_eq!(result["result"][0]["range"]["start"]["line"], 3);
+        assert_eq!(result["result"][0]["range"]["start"]["character"], 2);
+        assert_eq!(result["result"][1]["range"]["start"]["line"], 4);
+        assert_eq!(result["result"][1]["range"]["start"]["character"], 15);
+    }
+
+    #[test]
+    fn test_reference_macro_inside_map_index() {
+        let text = r#"
+macro key() {
+  1
+}
+
+begin {
+  @outer[0] = 1;
+  print(@outer[key()]);
+}
+"#;
+        let result = encode_references(document_content_setup(text, 7, 16));
+
+        assert_eq!(result["result"].len(), 1);
+        assert_eq!(result["result"][0]["range"]["start"]["line"], 7);
+        assert_eq!(result["result"][0]["range"]["start"]["character"], 15);
+    }
+
+    #[test]
+    fn test_goto_whitespace_before_map_index() {
+        let text = r#"
+begin {
+  @m[0] = 1;
+  print(@m /* map */ [1]);
+}
+"#;
+        let result = encode_definition(document_content_setup(text, 3, 10));
+
+        assert!(result["result"].is_null());
+    }
+
+    #[test]
     fn test_goto_map_variable() {
         let text = r#"
 fentry:rt2x00lib:rt2x00lib_config {
