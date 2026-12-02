@@ -311,7 +311,7 @@ fn encode_hover_for_action_block(
         .and_then(|node| node.utf8_text(text.as_bytes()).ok())
     {
         data = encode_hover_for_field_expression(node, text, vec![retval]);
-    } else if let Some(hover) = parser::is_location_expression_identifier(node, line_nr, char_nr)
+    } else if let Some(hover) = parser::is_location_identifier(node, line_nr, char_nr)
         .map(|ident| encode_hover_for_function(&ident, text))
         .filter(|hover| !hover["result"].is_null())
     {
@@ -355,7 +355,7 @@ fn encode_hover_for_macro(
         data = encode_hover_for_variable(&var_node, text, file_name, line_nr, char_nr, var_kind);
     } else if let Some(func) = parser::is_location_function_call(text, node, line_nr, char_nr) {
         data = encode_hover_for_call(&func, text, file_name);
-    } else if let Some(hover) = parser::is_location_expression_identifier(node, line_nr, char_nr)
+    } else if let Some(hover) = parser::is_location_identifier(node, line_nr, char_nr)
         .map(|ident| encode_hover_for_function(&ident, text))
         .filter(|hover| !hover["result"].is_null())
     {
@@ -407,7 +407,7 @@ pub fn encode_hover(content: JsonValue) -> JsonValue {
     } else if loc == SyntaxLocation::MacroDefinition {
         data = encode_hover_for_macro(&node, text, file_name, line_nr, char_nr);
     } else if loc == SyntaxLocation::ConfigBlock
-        && let Some(variable) = parser::is_location_expression_identifier(&node, line_nr, char_nr)
+        && let Some(variable) = parser::is_location_identifier(&node, line_nr, char_nr)
     {
         data = encode_hover_for_config_variable(&variable, text);
     }

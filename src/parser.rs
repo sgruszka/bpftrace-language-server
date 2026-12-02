@@ -237,8 +237,8 @@ pub fn is_location_type<'t>(
     type_node
 }
 
-pub fn is_location_expression_identifier<'t>(
-    main_node: &'t Node,
+pub fn is_location_identifier<'t>(
+    main_node: &Node<'t>,
     line_nr: usize,
     char_nr: usize,
 ) -> Option<Node<'t>> {
@@ -248,6 +248,9 @@ pub fn is_location_expression_identifier<'t>(
     }
 
     // TODO: handle hover for offsetof_expression
+
+    // Skip field names and `offsetof` operands to avoid treating them as builtins.
+    // For example, `comm` names a struct member in '$task->comm' and in 'offsetof(struct task_struct, comm)'
     let parent = node.parent()?;
     if parent.kind() == "offsetof_expression" || parent.child_by_field_name("field") == Some(node) {
         return None;
