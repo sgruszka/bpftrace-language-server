@@ -8,9 +8,9 @@ use std::ops::Deref;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock, Mutex, OnceLock};
 
-use crate::cmd_mod::{bpftrace_has_property, BpftraceProperty};
+use crate::cmd_mod::{BpftraceProperty, bpftrace_has_property};
 use crate::log_mod::{self, BTFRD};
-use crate::{log_dbg, log_err, WarningType, WARNINGS_TO_CLIENT};
+use crate::{WARNINGS_TO_CLIENT, WarningType, log_dbg, log_err};
 
 #[derive(Debug, BinRead)]
 // #[br(magic = 0xeb9fu16)]
@@ -55,10 +55,7 @@ impl BtfHeader {
                     message: "BTF data not in native endian".to_owned(),
                 });
             } else {
-                return Err(binrw::Error::BadMagic {
-                    pos: 0,
-                    found: Box::new(hdr.magic),
-                });
+                return Err(binrw::Error::BadMagic { pos: 0, found: Box::new(hdr.magic) });
             }
         }
         Ok(hdr)
@@ -124,11 +121,7 @@ macro_rules! u32_get_field {
         const _: () = assert!($from >= 0 && $from <= 31);
         const _: () = assert!($to >= $from);
         let width = $to - $from + 1;
-        if width == 32 {
-            $value
-        } else {
-            ($value >> $from) & ((1u32 << width) - 1)
-        }
+        if width == 32 { $value } else { ($value >> $from) & ((1u32 << width) - 1) }
     }};
 }
 
@@ -206,90 +199,27 @@ define_btf_types! {
 fn inner_to_btf_type(btf_raw_type: BtfRawType, type_id: u32) -> Result<BtfType, binrw::Error> {
     let kind = btf_raw_type.get_kind();
     match kind {
-        BTF_KIND_VOID => Ok(BtfType::Void(BtfTypeVoid {
-            btf_raw_type,
-            type_id,
-        })),
-        BTF_KIND_INT => Ok(BtfType::Int(BtfTypeInteger {
-            btf_raw_type,
-            type_id,
-        })),
-        BTF_KIND_PTR => Ok(BtfType::Ptr(BtfTypePointer {
-            btf_raw_type,
-            type_id,
-        })),
-        BTF_KIND_ARRAY => Ok(BtfType::Array(BtfTypeArray {
-            btf_raw_type,
-            type_id,
-        })),
-        BTF_KIND_UNION => Ok(BtfType::Union(BtfTypeUnion {
-            btf_raw_type,
-            type_id,
-        })),
-        BTF_KIND_STRUCT => Ok(BtfType::Struct(BtfTypeStruct {
-            btf_raw_type,
-            type_id,
-        })),
-        BTF_KIND_ENUM => Ok(BtfType::Enum(BtfTypeEnum {
-            btf_raw_type,
-            type_id,
-        })),
-        BTF_KIND_FWD => Ok(BtfType::Fwd(BtfTypeFwd {
-            btf_raw_type,
-            type_id,
-        })),
-        BTF_KIND_TYPEDEF => Ok(BtfType::Typedef(BtfTypeTypedef {
-            btf_raw_type,
-            type_id,
-        })),
-        BTF_KIND_VOLATILE => Ok(BtfType::Volatile(BtfTypeVolatile {
-            btf_raw_type,
-            type_id,
-        })),
-        BTF_KIND_CONST => Ok(BtfType::Const(BtfTypeConst {
-            btf_raw_type,
-            type_id,
-        })),
-        BTF_KIND_RESTRICT => Ok(BtfType::Restrict(BtfTypeRestrict {
-            btf_raw_type,
-            type_id,
-        })),
-        BTF_KIND_FUNC => Ok(BtfType::Func(BtfTypeFunc {
-            btf_raw_type,
-            type_id,
-        })),
-        BTF_KIND_FUNC_PROTO => Ok(BtfType::FuncProto(BtfTypeFuncProto {
-            btf_raw_type,
-            type_id,
-        })),
-        BTF_KIND_VAR => Ok(BtfType::Var(BtfTypeVar {
-            btf_raw_type,
-            type_id,
-        })),
-        BTF_KIND_DATASEC => Ok(BtfType::Datasec(BtfTypeDatasec {
-            btf_raw_type,
-            type_id,
-        })),
-        BTF_KIND_FLOAT => Ok(BtfType::Float(BtfTypeFloat {
-            btf_raw_type,
-            type_id,
-        })),
-        BTF_KIND_DECL_TAG => Ok(BtfType::DeclTag(BtfTypeDeclTag {
-            btf_raw_type,
-            type_id,
-        })),
-        BTF_KIND_TYPE_TAG => Ok(BtfType::TypeTag(BtfTypeTypeTag {
-            btf_raw_type,
-            type_id,
-        })),
-        BTF_KIND_ENUM64 => Ok(BtfType::Enum64(BtfTypeEnum64 {
-            btf_raw_type,
-            type_id,
-        })),
-        _ => Err(binrw::Error::AssertFail {
-            pos: 0,
-            message: format!("Unknown BTF KIND {kind}"),
-        }),
+        BTF_KIND_VOID => Ok(BtfType::Void(BtfTypeVoid { btf_raw_type, type_id })),
+        BTF_KIND_INT => Ok(BtfType::Int(BtfTypeInteger { btf_raw_type, type_id })),
+        BTF_KIND_PTR => Ok(BtfType::Ptr(BtfTypePointer { btf_raw_type, type_id })),
+        BTF_KIND_ARRAY => Ok(BtfType::Array(BtfTypeArray { btf_raw_type, type_id })),
+        BTF_KIND_UNION => Ok(BtfType::Union(BtfTypeUnion { btf_raw_type, type_id })),
+        BTF_KIND_STRUCT => Ok(BtfType::Struct(BtfTypeStruct { btf_raw_type, type_id })),
+        BTF_KIND_ENUM => Ok(BtfType::Enum(BtfTypeEnum { btf_raw_type, type_id })),
+        BTF_KIND_FWD => Ok(BtfType::Fwd(BtfTypeFwd { btf_raw_type, type_id })),
+        BTF_KIND_TYPEDEF => Ok(BtfType::Typedef(BtfTypeTypedef { btf_raw_type, type_id })),
+        BTF_KIND_VOLATILE => Ok(BtfType::Volatile(BtfTypeVolatile { btf_raw_type, type_id })),
+        BTF_KIND_CONST => Ok(BtfType::Const(BtfTypeConst { btf_raw_type, type_id })),
+        BTF_KIND_RESTRICT => Ok(BtfType::Restrict(BtfTypeRestrict { btf_raw_type, type_id })),
+        BTF_KIND_FUNC => Ok(BtfType::Func(BtfTypeFunc { btf_raw_type, type_id })),
+        BTF_KIND_FUNC_PROTO => Ok(BtfType::FuncProto(BtfTypeFuncProto { btf_raw_type, type_id })),
+        BTF_KIND_VAR => Ok(BtfType::Var(BtfTypeVar { btf_raw_type, type_id })),
+        BTF_KIND_DATASEC => Ok(BtfType::Datasec(BtfTypeDatasec { btf_raw_type, type_id })),
+        BTF_KIND_FLOAT => Ok(BtfType::Float(BtfTypeFloat { btf_raw_type, type_id })),
+        BTF_KIND_DECL_TAG => Ok(BtfType::DeclTag(BtfTypeDeclTag { btf_raw_type, type_id })),
+        BTF_KIND_TYPE_TAG => Ok(BtfType::TypeTag(BtfTypeTypeTag { btf_raw_type, type_id })),
+        BTF_KIND_ENUM64 => Ok(BtfType::Enum64(BtfTypeEnum64 { btf_raw_type, type_id })),
+        _ => Err(binrw::Error::AssertFail { pos: 0, message: format!("Unknown BTF KIND {kind}") }),
     }
 }
 
@@ -313,10 +243,7 @@ fn unknow_kind_specific_size(
         return Ok(size as u64);
     }
 
-    Err(binrw::Error::AssertFail {
-        pos: 0,
-        message: format!("Unknown size for BTF KIND {kind}"),
-    })
+    Err(binrw::Error::AssertFail { pos: 0, message: format!("Unknown size for BTF KIND {kind}") })
 }
 
 #[enum_dispatch]
@@ -358,11 +285,7 @@ impl BtfTypeTrait for BtfTypeInteger {
         };
 
         let bits = raw_int.encoding & 0xffu32;
-        let suffix = if bits > 0 && bits < bits_size {
-            format!(":{bits}")
-        } else {
-            "".to_owned()
-        };
+        let suffix = if bits > 0 && bits < bits_size { format!(":{bits}") } else { "".to_owned() };
 
         (name.to_owned(), suffix)
     }
@@ -425,11 +348,7 @@ impl BtfTypeTrait for BtfTypeArray {
         let sub_type = match split.type_from_id(raw_array.elem_type) {
             Ok(t) => t,
             Err(e) => {
-                log_err!(
-                    "Failed to get type for id {} with error {}",
-                    raw_array.elem_type,
-                    e
-                );
+                log_err!("Failed to get type for id {} with error {}", raw_array.elem_type, e);
                 return ("".to_owned(), "".to_owned());
             }
         };
@@ -491,11 +410,7 @@ impl BtfTypeTrait for BtfTypeFwd {
 
     fn string_format(&self, split: &BtfSplit) -> (String, String) {
         let flag = self.btf_raw_type.get_kind_flag();
-        let mut name = if flag == 0 {
-            "struct ".to_owned()
-        } else {
-            "union ".to_owned()
-        };
+        let mut name = if flag == 0 { "struct ".to_owned() } else { "union ".to_owned() };
 
         name.push_str(split.get_type_name(&self.btf_raw_type));
         (name, "".to_owned())
@@ -618,11 +533,7 @@ impl BtfTypeTrait for BtfTypeFuncProto {
             let sub_type = match split.type_from_id(raw_param.type_id) {
                 Ok(t) => t,
                 Err(e) => {
-                    log_err!(
-                        "Failed to get type for id {} with error {}",
-                        raw_param.type_id,
-                        e
-                    );
+                    log_err!("Failed to get type for id {} with error {}", raw_param.type_id, e);
                     return ("".to_owned(), "".to_owned());
                 }
             };
@@ -791,12 +702,7 @@ impl BtfTypeFunc {
             let name = this_split.get_name(raw_param.name_off).to_owned();
             let type_id = raw_param.type_id;
 
-            params.push(BtfVariable {
-                name,
-                type_id,
-                bits: None,
-                owner: None,
-            });
+            params.push(BtfVariable { name, type_id, bits: None, owner: None });
         }
 
         params
@@ -833,18 +739,9 @@ fn composite_members(
             bitfield_size = raw_member.offset >> 24;
         }
 
-        let bits = if bitfield_size > 0 {
-            Some(bitfield_size)
-        } else {
-            None
-        };
+        let bits = if bitfield_size > 0 { Some(bitfield_size) } else { None };
 
-        members.push(BtfVariable {
-            name,
-            type_id: raw_member.type_id,
-            bits,
-            owner: None,
-        });
+        members.push(BtfVariable { name, type_id: raw_member.type_id, bits, owner: None });
     }
 
     members
@@ -1076,11 +973,7 @@ fn inner_raw_type_from_offset(btf_data: &BtfData, off: u32) -> binrw::BinResult<
 
 fn inner_raw_type_from_id(btf_split: &BtfSplit, id: u32) -> binrw::BinResult<BtfRawType> {
     if id == 0 {
-        return Ok(BtfRawType {
-            name_off: 0,
-            info: 0,
-            union_size_type: 0,
-        });
+        return Ok(BtfRawType { name_off: 0, info: 0, union_size_type: 0 });
     }
 
     if id < btf_split.start_id {
@@ -1092,10 +985,7 @@ fn inner_raw_type_from_id(btf_split: &BtfSplit, id: u32) -> binrw::BinResult<Btf
 
     let idx = (id - btf_split.start_id) as usize;
     if idx >= btf_split.offsets.len() {
-        return Err(binrw::Error::AssertFail {
-            pos: 0,
-            message: format!("ID {id} too big"),
-        });
+        return Err(binrw::Error::AssertFail { pos: 0, message: format!("ID {id} too big") });
     }
 
     inner_raw_type_from_offset(&btf_split.data, btf_split.offsets[idx])
@@ -1158,17 +1048,12 @@ impl BtfSplit {
     }
 
     fn find_composite_in_chain(&self, name: &str, is_union: bool) -> Option<u32> {
-        let composites = if is_union {
-            &self.unions
-        } else {
-            &self.structs
-        };
+        let composites = if is_union { &self.unions } else { &self.structs };
 
-        composites.get(name).copied().or_else(|| {
-            self.base_split
-                .as_deref()?
-                .find_composite_in_chain(name, is_union)
-        })
+        composites
+            .get(name)
+            .copied()
+            .or_else(|| self.base_split.as_deref()?.find_composite_in_chain(name, is_union))
     }
 
     fn find_composite(&self, name: &str, is_union: bool) -> Option<(Option<Arc<Btf>>, u32)> {
@@ -1180,11 +1065,7 @@ impl BtfSplit {
             let Some(dep_btf) = btf_module_get(&dependency) else {
                 continue;
             };
-            let composites = if is_union {
-                &dep_btf.unions
-            } else {
-                &dep_btf.structs
-            };
+            let composites = if is_union { &dep_btf.unions } else { &dep_btf.structs };
             if let Some(type_id) = composites.get(name).copied() {
                 return Some((Some(dep_btf), type_id));
             }
@@ -1532,25 +1413,14 @@ pub fn btf_resolve_type(btf: &Btf, type_id: u32) -> Option<BtfResolvedType> {
             }
         }
 
-        Some(BtfComposite {
-            type_id: id,
-            type_name: prefix,
-            members,
-            owner: actual_owner.clone(),
-        })
+        Some(BtfComposite { type_id: id, type_name: prefix, members, owner: actual_owner.clone() })
     } else {
         None
     };
 
     let (type_prefix, type_suffix) = btf_type.string_format(btf);
 
-    Some(BtfResolvedType {
-        type_id,
-        actual_type_id: id,
-        type_prefix,
-        type_suffix,
-        actual_type,
-    })
+    Some(BtfResolvedType { type_id, actual_type_id: id, type_prefix, type_suffix, actual_type })
 }
 
 pub fn btf_resolve_struct(btf: &Btf, name: &str) -> Option<BtfResolvedType> {
@@ -1565,12 +1435,7 @@ pub fn btf_resolve_union(btf: &Btf, name: &str) -> Option<BtfResolvedType> {
 
 #[allow(unused)]
 pub fn btf_variable_name(btf: &Btf, var: &BtfVariable) -> Option<BtfName> {
-    log_dbg!(
-        BTFRD,
-        "Looking for name of variable {} with id {} ",
-        var.name,
-        var.type_id
-    );
+    log_dbg!(BTFRD, "Looking for name of variable {} with id {} ", var.name, var.type_id);
 
     let owner = var.owner.as_deref().unwrap_or(btf);
     let btf_type = owner.type_from_id(var.type_id).ok()?;
@@ -1582,10 +1447,7 @@ pub fn btf_variable_name(btf: &Btf, var: &BtfVariable) -> Option<BtfName> {
     let space = if !type_prefix.ends_with("*") { " " } else { "" };
     let full_name = type_prefix + space + &var.name + &type_suffix;
 
-    Some(BtfName {
-        type_name,
-        full_name,
-    })
+    Some(BtfName { type_name, full_name })
 }
 
 pub fn btf_item_to_str(res_type: &BtfResolvedType, res_var: Option<&BtfVariable>) -> String {
@@ -1869,12 +1731,8 @@ pub fn btf_iterate_function_args(
         }
     } else {
         // Convert BtfFunction to BtfResolvedType
-        let cur_var = BtfVariable {
-            type_id: func.type_id,
-            name: func.name.clone(),
-            bits: None,
-            owner: None,
-        };
+        let cur_var =
+            BtfVariable { type_id: func.type_id, name: func.name.clone(), bits: None, owner: None };
         let func_args = BtfComposite {
             type_id: func.proto_id,
             type_name: func.full_name.clone(),
@@ -2136,21 +1994,19 @@ mod tests {
         assert_eq!(resolved_var.name, "retval");
         assert_eq!(resolved_type.type_prefix, "struct workqueue_struct *");
 
-        assert!(resolved_type
-            .actual_type
-            .as_ref()
-            .unwrap()
-            .members
-            .iter()
-            .any(|v| v.name == "mutex"));
+        assert!(
+            resolved_type.actual_type.as_ref().unwrap().members.iter().any(|v| v.name == "mutex")
+        );
 
-        assert!(resolved_type
-            .actual_type
-            .as_ref()
-            .unwrap()
-            .members
-            .iter()
-            .any(|child| child.name == "pwqs"));
+        assert!(
+            resolved_type
+                .actual_type
+                .as_ref()
+                .unwrap()
+                .members
+                .iter()
+                .any(|child| child.name == "pwqs")
+        );
     }
 
     #[test]
@@ -2192,11 +2048,7 @@ mod tests {
         assert_eq!(resolved_type.type_suffix, "");
 
         let actual_type = resolved_type.actual_type.unwrap();
-        let cpu_member = actual_type
-            .members
-            .iter()
-            .find(|&r| r.name == "cpu")
-            .unwrap();
+        let cpu_member = actual_type.members.iter().find(|&r| r.name == "cpu").unwrap();
 
         assert_eq!(cpu_member.name, "cpu");
 
@@ -2331,12 +2183,8 @@ mod tests {
     fn test_resolve_cfg80211_cached_keys_fwd() {
         let mac80211 = btf_module_get("mac80211").unwrap();
 
-        assert!(mac80211
-            .find_composite("cfg80211_cached_keys", false)
-            .is_some());
-        assert!(mac80211
-            .find_composite("cfg80211_cached_keys", true)
-            .is_none());
+        assert!(mac80211.find_composite("cfg80211_cached_keys", false).is_some());
+        assert!(mac80211.find_composite("cfg80211_cached_keys", true).is_none());
         assert!(mac80211.find_composite("blah blah", false).is_none());
 
         let vmlinux = mac80211.base_split.as_deref().unwrap();
@@ -2359,10 +2207,7 @@ mod tests {
         assert_eq!(actual_type.type_name, "struct cfg80211_cached_keys");
         assert_eq!(actual_type.members.len(), 3);
         assert_eq!(
-            actual_type
-                .owner
-                .as_deref()
-                .map(|owner| owner.module_name.as_str()),
+            actual_type.owner.as_deref().map(|owner| owner.module_name.as_str()),
             Some("cfg80211")
         );
     }

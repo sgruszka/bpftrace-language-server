@@ -139,10 +139,7 @@ pub fn find_syntax_location<'t>(
 }
 
 fn position_to_node<'t>(main_node: &Node<'t>, line_nr: usize, char_nr: usize) -> Option<Node<'t>> {
-    let p = Point {
-        column: char_nr,
-        row: line_nr,
-    };
+    let p = Point { column: char_nr, row: line_nr };
 
     main_node.descendant_for_point_range(p, p)
 }
@@ -271,18 +268,14 @@ pub fn is_location_record_field<'t>(
     }
 
     let mut cursor = record.walk();
-    let field = record
-        .named_children(&mut cursor)
-        .find(|child| !child.is_extra());
+    let field = record.named_children(&mut cursor).find(|child| !child.is_extra());
     (field == Some(node)).then_some(record)
 }
 
 pub fn map_variable_name(source: &str) -> Option<&str> {
     let suffix = source.strip_prefix('@')?;
-    let end = 1 + suffix
-        .bytes()
-        .take_while(|byte| byte.is_ascii_alphanumeric() || *byte == b'_')
-        .count();
+    let end =
+        1 + suffix.bytes().take_while(|byte| byte.is_ascii_alphanumeric() || *byte == b'_').count();
     source.get(..end)
 }
 
@@ -319,10 +312,7 @@ pub fn is_location_map_variable<'t>(
         }
     };
 
-    log_dbg!(
-        PARSE,
-        "Location for map_variable {name} full_name {full_name}"
-    );
+    log_dbg!(PARSE, "Location for map_variable {name} full_name {full_name}");
 
     let refs = if with_refs {
         if let Some(source_file) = node_to_source_file(*main_node) {
@@ -452,9 +442,7 @@ pub fn is_location_field_expression<'t>(
     let node = position_to_node(main_node, line_nr, char_nr)?;
 
     if (node.kind() == "." || node.kind() == "->" || !node.is_error())
-        && node
-            .parent()
-            .is_some_and(|n| n.kind() == "field_expression")
+        && node.parent().is_some_and(|n| n.kind() == "field_expression")
     {
         let field_expr = node.parent().unwrap();
         let last_field = node;
@@ -470,9 +458,7 @@ pub fn is_location_field_expression<'t>(
         if parent.kind() == "field_expression" {
             field_expr = parent;
         } else if parent.is_error()
-            && parent
-                .prev_sibling()
-                .is_some_and(|n| n.kind() == "field_expression")
+            && parent.prev_sibling().is_some_and(|n| n.kind() == "field_expression")
         {
             field_expr = parent.prev_sibling().unwrap();
         } else {
@@ -495,11 +481,7 @@ pub fn is_location_args_keyword<'t>(
     let node = position_to_node(main_node, line_nr, char_nr)?;
     // TODO: handle errors properly
 
-    if node.kind() == "args_keyword" {
-        Some(node)
-    } else {
-        None
-    }
+    if node.kind() == "args_keyword" { Some(node) } else { None }
 }
 
 pub fn is_location_retval_identifier<'t>(
@@ -510,11 +492,7 @@ pub fn is_location_retval_identifier<'t>(
     let node = position_to_node(main_node, line_nr, char_nr)?;
     // TODO: handle errors properly
 
-    if node.kind() == "retval_identifier" {
-        Some(node)
-    } else {
-        None
-    }
+    if node.kind() == "retval_identifier" { Some(node) } else { None }
 }
 
 pub enum VariableKind {
@@ -681,20 +659,14 @@ pub fn find_probes_for_node(node: &Node, text: &str) -> Vec<String> {
     };
 
     if action_block.kind() != "action_block" {
-        log_err!(
-            "Action block not detected, got {} instead",
-            action_block.kind()
-        );
+        log_err!("Action block not detected, got {} instead", action_block.kind());
         return Vec::new();
     }
 
     // action_block is 'node.parent()', so it has at least one child
     let probes_list = action_block.child(0).unwrap();
     if probes_list.kind() != "probes_list" {
-        log_err!(
-            "Probes list not detected, got {} instead",
-            probes_list.kind()
-        );
+        log_err!("Probes list not detected, got {} instead", probes_list.kind());
 
         return Vec::new();
     }
@@ -708,13 +680,10 @@ fn add_scratch_variables_for_node<'t>(
     results: &mut Vec<(String, Node<'t>)>,
     child_nr: u32,
 ) {
-    if let Some(var) = node.child(child_nr).and_then(|var| {
-        if var.kind() == "scratch_variable" {
-            Some(var)
-        } else {
-            None
-        }
-    }) && let Ok(variable_name) = var.utf8_text(text.as_bytes())
+    if let Some(var) = node
+        .child(child_nr)
+        .and_then(|var| if var.kind() == "scratch_variable" { Some(var) } else { None })
+        && let Ok(variable_name) = var.utf8_text(text.as_bytes())
         && !results.iter().any(|(name, _)| name == variable_name)
     {
         results.push((variable_name.to_owned(), var));
@@ -925,9 +894,7 @@ fn macro_parameter_kinds(node: &Node) -> Option<Vec<MacroArgumentKind>> {
 fn arg_to_kind(node: Node) -> Option<MacroArgumentKind> {
     if node.kind() == "parenthesized_expression" {
         let mut cursor = node.walk();
-        let child = node
-            .named_children(&mut cursor)
-            .find(|child| !child.is_extra())?;
+        let child = node.named_children(&mut cursor).find(|child| !child.is_extra())?;
 
         return arg_to_kind(child);
     }
@@ -962,12 +929,9 @@ pub fn find_macro_overload<'t>(
         .find(|definition| {
             definition.parameters.as_ref().is_some_and(|parameters| {
                 parameters.len() == arguments.len()
-                    && parameters
-                        .iter()
-                        .zip(&arguments)
-                        .all(|(parameter, argument)| {
-                            *parameter == MacroArgumentKind::Expression || parameter == argument
-                        })
+                    && parameters.iter().zip(&arguments).all(|(parameter, argument)| {
+                        *parameter == MacroArgumentKind::Expression || parameter == argument
+                    })
             })
         })
         .map(|definition| definition.node)
@@ -1446,17 +1410,11 @@ f:vmlinux:func {
 
         let (field_expr, last_field) = is_location_field_expression(&action, 2, 14).unwrap();
         assert_eq!(field_expr.kind(), "field_expression");
-        assert_eq!(
-            field_expr_to_vec(text, &field_expr, &last_field),
-            vec!["args", ".", "x", "."]
-        );
+        assert_eq!(field_expr_to_vec(text, &field_expr, &last_field), vec!["args", ".", "x", "."]);
 
         let (field_expr, last_field) = is_location_field_expression(&action, 2, 11).unwrap();
         assert_eq!(field_expr.kind(), "field_expression");
-        assert_eq!(
-            field_expr_to_vec(text, &field_expr, &last_field),
-            vec!["args"]
-        );
+        assert_eq!(field_expr_to_vec(text, &field_expr, &last_field), vec!["args"]);
 
         let x = is_location_field_expression(&action, 2, 6);
         assert_eq!(x, None);
@@ -1505,10 +1463,7 @@ begin {
             assert!(!root.has_error(), "{statement}: {}", root.to_sexp());
             let column = text.find(name).unwrap();
             let (_, node) = is_location_variable(&text, &root, 0, column).unwrap();
-            assert_eq!(
-                node_to_variable_definition(&node, &text).as_deref(),
-                Some(statement)
-            );
+            assert_eq!(node_to_variable_definition(&node, &text).as_deref(), Some(statement));
         }
 
         for (text, name) in [
@@ -1554,29 +1509,17 @@ begin {
         let declaration = variables[0].1.parent().unwrap();
         assert_eq!(declaration.kind(), "declaration_statement");
         assert_eq!(
-            declaration
-                .child_by_field_name("type")
-                .unwrap()
-                .utf8_text(text.as_bytes())
-                .unwrap(),
+            declaration.child_by_field_name("type").unwrap().utf8_text(text.as_bytes()).unwrap(),
             "uint8"
         );
         assert_eq!(
-            declaration
-                .child_by_field_name("value")
-                .unwrap()
-                .utf8_text(text.as_bytes())
-                .unwrap(),
+            declaration.child_by_field_name("value").unwrap().utf8_text(text.as_bytes()).unwrap(),
             "222"
         );
         let assignment = variables[1].1.parent().unwrap();
         assert_eq!(assignment.kind(), "assignment_statement");
         assert_eq!(
-            assignment
-                .child_by_field_name("right")
-                .unwrap()
-                .utf8_text(text.as_bytes())
-                .unwrap(),
+            assignment.child_by_field_name("right").unwrap().utf8_text(text.as_bytes()).unwrap(),
             "10"
         );
     }
@@ -1639,10 +1582,7 @@ begin {
         let (var_type, var_node) = is_location_variable(text, &action, 10, 4).unwrap();
         let variables = find_variables(&var_node, text, 10, 4, var_type);
         assert_eq!(
-            variables
-                .iter()
-                .map(|(name, _)| name.as_str())
-                .collect::<Vec<_>>(),
+            variables.iter().map(|(name, _)| name.as_str()).collect::<Vec<_>>(),
             vec!["$branch", "$x", "$f"]
         );
     }
@@ -1678,10 +1618,7 @@ begin {
         let (var_type, var_node) = is_location_variable(text, &action, 14, 6).unwrap();
         let variables = find_variables(&var_node, text, 14, 6, var_type);
         assert_eq!(
-            variables
-                .iter()
-                .map(|(name, _)| name.as_str())
-                .collect::<Vec<_>>(),
+            variables.iter().map(|(name, _)| name.as_str()).collect::<Vec<_>>(),
             vec!["$bx", "$x", "$b", "$f"]
         );
     }
@@ -1738,18 +1675,11 @@ begin {
         for (_, node) in &variables {
             assert_eq!(node.kind(), "map_variable");
         }
-        assert_eq!(
-            variables[0].1.utf8_text(text.as_bytes()).unwrap(),
-            "@a[1,1]"
-        );
+        assert_eq!(variables[0].1.utf8_text(text.as_bytes()).unwrap(), "@a[1,1]");
         let assignment = variables[0].1.parent().unwrap();
         assert_eq!(assignment.kind(), "assignment_statement");
         assert_eq!(
-            assignment
-                .child_by_field_name("right")
-                .unwrap()
-                .utf8_text(text.as_bytes())
-                .unwrap(),
+            assignment.child_by_field_name("right").unwrap().utf8_text(text.as_bytes()).unwrap(),
             "1"
         );
     }
@@ -1829,38 +1759,20 @@ macro foo(x) { x }
         assert_eq!(overloads.name, "foo");
         assert_eq!(overloads.definitions.len(), 3);
         assert_eq!(
-            overloads.definitions[0]
-                .node
-                .utf8_text(text.as_bytes())
-                .unwrap(),
+            overloads.definitions[0].node.utf8_text(text.as_bytes()).unwrap(),
             "macro foo($x) { $x }"
         );
         assert_eq!(
-            overloads.definitions[1]
-                .node
-                .utf8_text(text.as_bytes())
-                .unwrap(),
+            overloads.definitions[1].node.utf8_text(text.as_bytes()).unwrap(),
             "macro foo(@x) { @x }"
         );
         assert_eq!(
-            overloads.definitions[2]
-                .node
-                .utf8_text(text.as_bytes())
-                .unwrap(),
+            overloads.definitions[2].node.utf8_text(text.as_bytes()).unwrap(),
             "macro foo(x) { x }"
         );
-        assert_eq!(
-            overloads.definitions[0].parameters,
-            Some(vec![MacroArgumentKind::Scratch])
-        );
-        assert_eq!(
-            overloads.definitions[1].parameters,
-            Some(vec![MacroArgumentKind::Map])
-        );
-        assert_eq!(
-            overloads.definitions[2].parameters,
-            Some(vec![MacroArgumentKind::Expression])
-        );
+        assert_eq!(overloads.definitions[0].parameters, Some(vec![MacroArgumentKind::Scratch]));
+        assert_eq!(overloads.definitions[1].parameters, Some(vec![MacroArgumentKind::Map]));
+        assert_eq!(overloads.definitions[2].parameters, Some(vec![MacroArgumentKind::Expression]));
         assert!(matches!(&macros[1], MacroEntry::Single(definition)
             if definition.name == "bar"
                 && definition.parameters == Some(vec![MacroArgumentKind::Expression])));

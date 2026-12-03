@@ -2,10 +2,10 @@ use std::path::Path;
 use tree_sitter::Node;
 
 use crate::args::find_common_args_by_cmd;
+use crate::btf_rd::{Btf, BtfComposite, BtfResolvedType};
 use crate::btf_rd::{
     btf_item_to_str, btf_iterate_function_args, btf_resolve_container_members, btf_resolve_variable,
 };
-use crate::btf_rd::{Btf, BtfComposite, BtfResolvedType};
 use crate::log_mod::{self, DOCUM};
 use crate::parser;
 use crate::probes::Probes;
@@ -13,10 +13,7 @@ use crate::{log_dbg, log_err};
 
 pub fn source_file_name(uri: &str) -> &str {
     let path = uri.strip_prefix("file://").unwrap_or(uri);
-    Path::new(path)
-        .file_name()
-        .and_then(|name| name.to_str())
-        .unwrap_or(path)
+    Path::new(path).file_name().and_then(|name| name.to_str()).unwrap_or(path)
 }
 
 pub fn get_details_and_docs_for_variable(
@@ -31,10 +28,7 @@ pub fn get_details_and_docs_for_variable(
         _ => return None,
     };
     let detail = format!("{var_name} - {kind} variable");
-    let location = format!(
-        "Definition at {file_name}:{}",
-        node.start_position().row + 1
-    );
+    let location = format!("Definition at {file_name}:{}", node.start_position().row + 1);
     let documentation = parser::node_to_variable_definition(node, text)
         .map(|definition| format!("{location}\n```\n{definition}\n```"))
         .unwrap_or(location);
@@ -50,10 +44,7 @@ pub fn get_details_and_docs_for_macro(
         return None;
     }
 
-    let name = node
-        .child_by_field_name("name")?
-        .utf8_text(text.as_bytes())
-        .ok()?;
+    let name = node.child_by_field_name("name")?.utf8_text(text.as_bytes()).ok()?;
     let parameters = node.child_by_field_name("parameters")?;
     let mut cursor = parameters.walk();
     let parameters = parameters
@@ -187,14 +178,7 @@ fn members_to_lines(
             var_name = format!(" {}", member.name);
         }
 
-        lines.push((
-            left_indent,
-            need_field_aligment,
-            true,
-            type_name,
-            var_name,
-            type_suffix,
-        ))
+        lines.push((left_indent, need_field_aligment, true, type_name, var_name, type_suffix))
     }
 
     max_type_width
@@ -231,22 +215,12 @@ fn get_args_details(probes_vec: &[String]) -> String {
         let (_, name1) = probes_vec[0].rsplit_once(":").unwrap_or_default();
         let (_, name2) = probes_vec[1].rsplit_once(":").unwrap_or_default();
         if probes_vec.len() > 2 {
-            format!(
-                "Struct representing common arguments of {}, {}, ...\n",
-                name1, name2
-            )
+            format!("Struct representing common arguments of {}, {}, ...\n", name1, name2)
         } else {
-            format!(
-                "Struct representing common arguments of {} and {}\n",
-                name1, name2
-            )
+            format!("Struct representing common arguments of {} and {}\n", name1, name2)
         }
     } else if probes_vec.len() == 1 {
-        let common = if probes_vec[0].contains("*") {
-            " commmon "
-        } else {
-            " "
-        };
+        let common = if probes_vec[0].contains("*") { " commmon " } else { " " };
         let (_, name) = probes_vec[0].rsplit_once(":").unwrap_or_default();
 
         format!("Struct representing{}arguments of {}\n", common, name)
@@ -328,11 +302,7 @@ pub fn get_details_and_docs_by_btf(
         };
         docs.push_str(s);
         docs.push_str(&members_to_string(btf, &actual_type));
-        docs.push_str(&format!(
-            "}}{};{}",
-            if is_args { " args" } else { "" },
-            c_close
-        ));
+        docs.push_str(&format!("}}{};{}", if is_args { " args" } else { "" }, c_close));
     }
 
     Some((details, docs))

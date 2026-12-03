@@ -2,12 +2,12 @@ use std::collections::HashMap;
 use std::sync::{Arc, OnceLock};
 use std::time::Instant;
 
-use crate::btf_rd::{btf_module_get, btf_resolve_func};
 use crate::btf_rd::{Btf, BtfFunction, BtfVariable};
+use crate::btf_rd::{btf_module_get, btf_resolve_func};
 use crate::cmd_mod::bpftrace_list_probes_verbose;
 use crate::log_mod::{self, ARGUM};
 use crate::probes::{is_rawtracepoint_probe, is_tracepoint_probe};
-use crate::{log_dbg, log_err, WarningType, WARNINGS_TO_CLIENT};
+use crate::{WARNINGS_TO_CLIENT, WarningType, log_dbg, log_err};
 
 static TRACEPOINT_ARGS_MAP: OnceLock<Option<HashMap<String, Vec<String>>>> = OnceLock::new();
 
@@ -70,12 +70,7 @@ fn bpftrace_init_pattern_args(pattern: &str) -> Option<HashMap<String, Vec<Strin
         map.insert(probe, args);
     }
 
-    log_dbg!(
-        ARGUM,
-        "Got list of {} args after {:?}",
-        pattern,
-        start.elapsed()
-    );
+    log_dbg!(ARGUM, "Got list of {} args after {:?}", pattern, start.elapsed());
 
     Some(map)
 }
@@ -118,11 +113,7 @@ fn find_preloaded_cmd_args(probe_str: &str) -> Option<Vec<String>> {
 
         if let Some(map) = TRACEPOINT_ARGS_MAP.get_or_init(bpftrace_init_tracepoint_args) {
             let args = map.get(&probe).cloned();
-            log_dbg!(
-                ARGUM,
-                "Found arguments using TRACEPOINT_ARGS_MAP: {:?}",
-                args
-            );
+            log_dbg!(ARGUM, "Found arguments using TRACEPOINT_ARGS_MAP: {:?}", args);
             return args;
         }
     }
@@ -135,11 +126,7 @@ fn find_preloaded_cmd_args(probe_str: &str) -> Option<Vec<String>> {
         let probe = tokens.join(":");
         if let Some(map) = RAWTRACEPOINT_ARGS_MAP.get_or_init(bpftrace_init_rawtracepoint_args) {
             let args = map.get(&probe).cloned();
-            log_dbg!(
-                ARGUM,
-                "Found arguments using RAWTRACEPOINT_ARGS_MAP: {:?}",
-                args
-            );
+            log_dbg!(ARGUM, "Found arguments using RAWTRACEPOINT_ARGS_MAP: {:?}", args);
             return args;
         }
     }
@@ -163,11 +150,7 @@ pub fn find_common_args_by_cmd(probes_vec: &[String]) -> Option<Vec<String>> {
     }
 
     let all_probes_args = bpftrace_list_probes_verbose(&all_probes)?;
-    log_dbg!(
-        ARGUM,
-        "Found arguments using command line:\n{}",
-        all_probes_args
-    );
+    log_dbg!(ARGUM, "Found arguments using command line:\n{}", all_probes_args);
 
     let mut probe_idx = 0;
     let mut common_args = Vec::new();
@@ -214,12 +197,7 @@ pub fn find_common_args_by_cmd(probes_vec: &[String]) -> Option<Vec<String>> {
 
     log_dbg!(ARGUM, "Common arguments:\n{:?}", common_args);
 
-    Some(
-        common_args
-            .into_iter()
-            .map(|s| s.trim().to_string())
-            .collect(),
-    )
+    Some(common_args.into_iter().map(|s| s.trim().to_string()).collect())
 }
 
 pub fn find_common_args_by_btf(probes_vec: &[String]) -> Option<(Arc<Btf>, BtfFunction)> {
@@ -240,10 +218,7 @@ pub fn find_common_args_by_btf(probes_vec: &[String]) -> Option<(Arc<Btf>, BtfFu
                 return None;
             }
 
-            let found = next_resolved_func
-                .args
-                .iter()
-                .any(|next_arg| cmp_arg(arg, next_arg));
+            let found = next_resolved_func.args.iter().any(|next_arg| cmp_arg(arg, next_arg));
 
             if !found {
                 args_to_remove.push(i);

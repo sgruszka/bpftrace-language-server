@@ -1,28 +1,28 @@
-use json::{self, object, JsonValue};
+use json::{self, JsonValue, object};
 use std::collections::HashMap;
 use std::fs;
 use std::sync::{Arc, OnceLock};
 use tree_sitter::Node;
 
 use crate::args;
+use crate::btf_rd::{Btf, BtfResolvedType, BtfVariable};
 use crate::btf_rd::{
     btf_item_to_str, btf_iterate_function_args, btf_resolve_container_members, btf_resolve_variable,
 };
-use crate::btf_rd::{Btf, BtfResolvedType, BtfVariable};
 use crate::cmd_mod::{
-    bpftrace_has_property, bpftrace_list_probes, bpftrace_major_minor_version, BpftraceProperty,
+    BpftraceProperty, bpftrace_has_property, bpftrace_list_probes, bpftrace_major_minor_version,
 };
 use crate::docs;
-use crate::log_mod::{self, COMPL};
-use crate::parser::{self, SyntaxLocation};
-use crate::probes::{
-    available_traces, is_rawtracepoint_probe, is_tracepoint_probe, is_uprobe, is_usdt,
-    probe_sim_btf, probe_use_btf, Probes,
-};
 use crate::r#gen::completion::{
     bpftrace_config_variables, bpftrace_probe_providers, bpftrace_stdlib_helpers,
 };
-use crate::{from_utf16_position, get_document_state, unpack_text_document_info, DOCUMENTS_STATE};
+use crate::log_mod::{self, COMPL};
+use crate::parser::{self, SyntaxLocation};
+use crate::probes::{
+    Probes, available_traces, is_rawtracepoint_probe, is_tracepoint_probe, is_uprobe, is_usdt,
+    probe_sim_btf, probe_use_btf,
+};
+use crate::{DOCUMENTS_STATE, from_utf16_position, get_document_state, unpack_text_document_info};
 use crate::{log_dbg, log_err, log_vdbg};
 
 #[allow(unused)]
@@ -385,9 +385,7 @@ fn add_completion_items_for_block(
     items: &mut JsonValue,
 ) {
     if let Some((var_type, var_node)) = parser::is_location_variable(text, node, line_nr, char_nr) {
-        add_block_variables(
-            &var_node, text, file_name, line_nr, char_nr, items, var_type,
-        )
+        add_block_variables(&var_node, text, file_name, line_nr, char_nr, items, var_type)
     } else {
         if let Some(probes) = probes_opt {
             add_args_and_retval_keywords(&probes, items);
@@ -459,12 +457,7 @@ fn encode_completion_for_probe_list(
     line_str: &str,
     short_prefix: Option<&str>,
 ) -> Option<JsonValue> {
-    log_dbg!(
-        COMPL,
-        "Check completion for prefix '{}' with short name {:?}",
-        prefix,
-        short_prefix
-    );
+    log_dbg!(COMPL, "Check completion for prefix '{}' with short name {:?}", prefix, short_prefix);
 
     // TOOD separate traces for each type i.e. kprobe, tracepoint
     let Some(available_traces) = available_traces() else {
@@ -489,13 +482,8 @@ fn encode_completion_for_probe_list(
         || line_tokens[0] == "fentry"
         || line_tokens[0] == "fexit"
     {
-        let fentry_kfunc_name = FENTRY_KFUNC_NAME.get_or_init(|| {
-            if available_traces.contains("\nfentry") {
-                "fentry"
-            } else {
-                "kfunc"
-            }
-        });
+        let fentry_kfunc_name = FENTRY_KFUNC_NAME
+            .get_or_init(|| if available_traces.contains("\nfentry") { "fentry" } else { "kfunc" });
         line_tokens[0] = fentry_kfunc_name;
     } else if line_tokens[0] == "kretprobe" {
         line_tokens[0] = "kprobe";
@@ -696,20 +684,10 @@ fn encode_completion_for_user_probes(
     line_str: &str,
     short_prefix: Option<&str>,
 ) -> Option<JsonValue> {
-    log_dbg!(
-        COMPL,
-        "Check completion for prefix '{}' with short name {:?}",
-        prefix,
-        short_prefix
-    );
+    log_dbg!(COMPL, "Check completion for prefix '{}' with short name {:?}", prefix, short_prefix);
 
     let line_tokens: Vec<&str> = line_str.split(":").collect();
-    log_dbg!(
-        COMPL,
-        "line_tokens {:?} len {}",
-        line_tokens,
-        line_tokens.len()
-    );
+    log_dbg!(COMPL, "line_tokens {:?} len {}", line_tokens, line_tokens.len());
 
     if line_tokens.len() == 2 {
         return encode_completion_for_file_path(line_tokens[1]);
@@ -924,11 +902,7 @@ fn encode_completion_for_line(line_str: &str) -> JsonValue {
         return data;
     }
 
-    let providers = vec![
-        ("uprobe", Some("u")),
-        ("uretprobe", Some("ur")),
-        ("usdt", Some("U")),
-    ];
+    let providers = vec![("uprobe", Some("u")), ("uretprobe", Some("ur")), ("usdt", Some("U"))];
 
     if let Some(data) =
         encode_completion_for_probe_provider(line_str, providers, encode_completion_for_user_probes)
@@ -1017,18 +991,10 @@ pub fn encode_completion(content: JsonValue) -> JsonValue {
         && node.has_error()
         && let Some(args) = parser::is_args_or_retval(line_str, char_nr)
     {
-        log_dbg!(
-            COMPL,
-            "Parse error completion for args_or_retval: '{:?}'",
-            args
-        );
+        log_dbg!(COMPL, "Parse error completion for args_or_retval: '{:?}'", args);
         if let Some(error_node) = parser::find_error_location(text, &node, line_nr, char_nr) {
             let probes_vec = parser::find_probes_vec_for_error(&error_node, text);
-            log_dbg!(
-                COMPL,
-                "Parse error completion for probes vec {:?}",
-                probes_vec
-            );
+            log_dbg!(COMPL, "Parse error completion for probes vec {:?}", probes_vec);
             let probes = Probes::new(probes_vec);
 
             if let Some(data) = encode_completion_for_args_or_retval(probes, &args) {
@@ -1068,12 +1034,7 @@ pub fn encode_completion(content: JsonValue) -> JsonValue {
 
 pub fn encode_completion_resolve(content: JsonValue) -> JsonValue {
     let mut params = content["params"].clone();
-    log_dbg!(
-        COMPL,
-        "Completion resolve for '{}' with data '{}'",
-        params["label"],
-        params["data"]
-    );
+    log_dbg!(COMPL, "Completion resolve for '{}' with data '{}'", params["label"], params["data"]);
 
     if !params.is_null()
         && let Some(probe) = params["data"].as_str()
@@ -1086,8 +1047,7 @@ pub fn encode_completion_resolve(content: JsonValue) -> JsonValue {
                     "value": format!("```c\n{}\n```", resolved_func.full_name),
                 };
             }
-        } else if is_tracepoint_probe(probe) || is_rawtracepoint_probe(probe) || is_usdt(probe)
-            {
+        } else if is_tracepoint_probe(probe) || is_rawtracepoint_probe(probe) || is_usdt(probe) {
             if let Some(args) = args::find_common_args_by_cmd(&[probe.to_string()]) {
                 let docs = docs::args_to_block(&args, false);
                 params["detail"] = probe.into();
@@ -1137,10 +1097,7 @@ mod tests {
         let probes_str = probes_vec.join(",");
 
         let Some(all_probes_args) = bpftrace_list_probes_verbose(&probes_str) else {
-            println!(
-                "bpfrace did not provide arguments for probes '{}'",
-                probes_str
-            );
+            println!("bpfrace did not provide arguments for probes '{}'", probes_str);
             return;
         };
 
@@ -1180,11 +1137,7 @@ mod tests {
 
         // Use kfunc for getting arguments, kprobe/kretprobe does not work
         // TODO: above can not to be true on newer bpftrace versions
-        let probe = if probe_sim_btf(probe) {
-            kprobe_to_kfunc(probe)
-        } else {
-            probe.to_string()
-        };
+        let probe = if probe_sim_btf(probe) { kprobe_to_kfunc(probe) } else { probe.to_string() };
 
         let mut probes_args_map = PROBES_ARGS_MAP.lock().unwrap();
 
@@ -1248,10 +1201,8 @@ mod tests {
     }
 
     fn check_completion_resutls_negative(result: &JsonValue, values: Vec<&str>) {
-        let labels: Vec<_> = result["result"]["items"]
-            .members()
-            .map(|item| item["label"].to_string())
-            .collect();
+        let labels: Vec<_> =
+            result["result"]["items"].members().map(|item| item["label"].to_string()).collect();
 
         for val in values.iter() {
             assert!(
@@ -1263,10 +1214,8 @@ mod tests {
     }
 
     fn check_completion_resutls(result: JsonValue, values: Vec<&str>) {
-        let labels: Vec<_> = result["result"]["items"]
-            .members()
-            .map(|item| item["label"].to_string())
-            .collect();
+        let labels: Vec<_> =
+            result["result"]["items"].members().map(|item| item["label"].to_string()).collect();
 
         for val in values.iter() {
             assert!(
@@ -1280,10 +1229,7 @@ mod tests {
     #[cfg(all(test, feature = "live_system_tests"))]
     #[test]
     fn test_find_probe_args() {
-        let mut probes_vec = vec![
-            "kfunc:vmlinux:posixtimer_free_timer",
-            "kfunc:vmlinux:vfs_open",
-        ];
+        let mut probes_vec = vec!["kfunc:vmlinux:posixtimer_free_timer", "kfunc:vmlinux:vfs_open"];
 
         probes_vec.push("kfunc:vmlinux:acpi_unregister_gsi");
         probes_vec.push("kfunc:vmlinux:acpi_register_gsi");
@@ -1306,10 +1252,7 @@ begin {
         let json_content = document_content_setup(text, 5, 4);
         let result = encode_completion(json_content);
 
-        let item = result["result"]["items"]
-            .members()
-            .find(|item| item["label"] == "foo")
-            .unwrap();
+        let item = result["result"]["items"].members().find(|item| item["label"] == "foo").unwrap();
         let detail = item["detail"].as_str().unwrap();
         let documentation = item["documentation"].as_str().unwrap();
         assert!(detail.contains(r"foo - bpftrace macro"));
@@ -1342,43 +1285,27 @@ begin {
             .collect::<Vec<_>>();
 
         assert_eq!(items.len(), 2);
-        assert!(items[0]["documentation"]
-            .as_str()
-            .unwrap()
-            .contains("macro foo(@x)"));
-        assert!(items[1]["documentation"]
-            .as_str()
-            .unwrap()
-            .contains("macro foo($x)"));
+        assert!(items[0]["documentation"].as_str().unwrap().contains("macro foo(@x)"));
+        assert!(items[1]["documentation"].as_str().unwrap().contains("macro foo($x)"));
     }
 
     #[test]
     fn test_variable_completion_definitions() {
         for (body, label, definition) in [
             ("$x = 1", "$x", "$x = 1"),
-            (
-                "$skb = (struct skb *) arg0",
-                "$skb",
-                "$skb = (struct skb *) arg0",
-            ),
+            ("$skb = (struct skb *) arg0", "$skb", "$skb = (struct skb *) arg0"),
             ("let $x: uint8 = 222", "$x", "let $x: uint8 = 222"),
             ("$x = $y + $z", "$x", "$x = $y + $z"),
             ("@map[pid] = true", "@map[]", "@map[pid] = true"),
             ("$x = 1; $x = 2", "$x", "$x = 1"),
         ] {
-            let marker = if label.starts_with('$') {
-                "$cursor"
-            } else {
-                "@cursor"
-            };
+            let marker = if label.starts_with('$') { "$cursor" } else { "@cursor" };
             let text = format!("begin {{ {body}; {marker}; }}");
             let column = text.find(marker).unwrap() + 1;
             let content = document_content_setup(&text, 0, column);
             let result = encode_completion(content);
-            let item = result["result"]["items"]
-                .members()
-                .find(|item| item["label"] == label)
-                .unwrap();
+            let item =
+                result["result"]["items"].members().find(|item| item["label"] == label).unwrap();
             assert!(item["documentation"].as_str().unwrap().contains(definition));
         }
 
@@ -1388,10 +1315,7 @@ begin {
         let file_name = uri.rsplit('/').next().unwrap();
         let expected = format!("Definition at {file_name}:1");
         let result = encode_completion(content);
-        let item = result["result"]["items"]
-            .members()
-            .find(|item| item["label"] == "$i")
-            .unwrap();
+        let item = result["result"]["items"].members().find(|item| item["label"] == "$i").unwrap();
         assert!(item["documentation"].as_str().unwrap().contains(&expected));
     }
 
@@ -1540,12 +1464,7 @@ begin {
         let result = encode_completion(json_content);
         assert!(result["result"]["items"].len() > 0);
 
-        let functions = vec![
-            "main",
-            "__rust_try",
-            "ts_language_abi_version",
-            "ts_query_new",
-        ];
+        let functions = vec!["main", "__rust_try", "ts_language_abi_version", "ts_query_new"];
         check_completion_resutls(result, functions);
     }
 
@@ -1572,9 +1491,7 @@ begin {
         let result = encode_completion(json_content);
         assert!(result["result"]["items"].len() > 0);
 
-        let fields = vec![
-            "cpu_base", "index", "clockid", "seq", "running", "active", "offset",
-        ];
+        let fields = vec!["cpu_base", "index", "clockid", "seq", "running", "active", "offset"];
         check_completion_resutls(result, fields);
     }
 
@@ -1622,13 +1539,7 @@ begin {
         let result = encode_completion(json_content);
         assert!(result["result"]["items"].len() > 0);
 
-        let fields = vec![
-            "attr_mask",
-            "xattrs",
-            "cgroupid",
-            "exit_code",
-            "coredump_mask",
-        ];
+        let fields = vec!["attr_mask", "xattrs", "cgroupid", "exit_code", "coredump_mask"];
         check_completion_resutls(result, fields);
     }
 
@@ -1658,15 +1569,8 @@ begin {
         let result = encode_completion(json_content);
         assert!(result["result"]["items"].len() > 0);
 
-        let fields = vec![
-            "vmalloc",
-            "syscalls",
-            "timer",
-            "notifier",
-            "workqueue",
-            "writeback",
-            "dma",
-        ];
+        let fields =
+            vec!["vmalloc", "syscalls", "timer", "notifier", "workqueue", "writeback", "dma"];
         check_completion_resutls(result, fields);
     }
 

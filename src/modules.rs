@@ -58,10 +58,7 @@ fn read_modules_deps() -> HashMap<String, Vec<String>> {
             let Some(holder_name) = holder.file_name().to_str().map(normalize_name) else {
                 continue;
             };
-            graph
-                .entry(holder_name)
-                .or_default()
-                .push(dependency_name.clone());
+            graph.entry(holder_name).or_default().push(dependency_name.clone());
         }
     }
 

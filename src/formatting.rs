@@ -1,10 +1,10 @@
 use crate::cmd_mod;
 use crate::cmd_mod::bpftrace_major_minor_version;
 use crate::log_mod::{self, FRMAT};
-use crate::{log_dbg, log_err, log_vdbg, WarningType, WARNINGS_TO_CLIENT};
-use crate::{to_utf16_position, DOCUMENTS_STATE};
+use crate::{DOCUMENTS_STATE, to_utf16_position};
+use crate::{WARNINGS_TO_CLIENT, WarningType, log_dbg, log_err, log_vdbg};
 
-use json::{self, object, JsonValue};
+use json::{self, JsonValue, object};
 
 fn encode_no_formatting() -> JsonValue {
     object! { "result": JsonValue::Null }
@@ -12,19 +12,12 @@ fn encode_no_formatting() -> JsonValue {
 
 fn format(text: &str) -> Option<String> {
     let Ok(output) = cmd_mod::bpftrace_command(&["--fmt", "-e", text]) else {
-        log_err!(
-            "Failed to run: {} --fmt -e '{}'",
-            cmd_mod::get_used_command(),
-            text
-        );
+        log_err!("Failed to run: {} --fmt -e '{}'", cmd_mod::get_used_command(), text);
         return None;
     };
 
     if !output.status.success() {
-        log_err!(
-            "bpftrace --fmt command failed: {:?}",
-            String::from_utf8(output.stderr)
-        );
+        log_err!("bpftrace --fmt command failed: {:?}", String::from_utf8(output.stderr));
         return None;
     }
 
@@ -142,9 +135,7 @@ BEGIN
         let text = r#"BEGIN { printf("🐝b🐝p🐝f🐝t🐝r🐝a🐝c🐝e🐝"); }"#;
 
         let mut parser = tree_sitter::Parser::new();
-        parser
-            .set_language(&tree_sitter_bpftrace::LANGUAGE.into())
-            .unwrap();
+        parser.set_language(&tree_sitter_bpftrace::LANGUAGE.into()).unwrap();
         let tree = parser.parse(text, None).unwrap();
         let root = tree.root_node();
         assert!(!root.has_error());

@@ -1,19 +1,19 @@
-use json::{object, JsonValue};
+use json::{JsonValue, object};
 use tree_sitter::Node;
 
 use crate::args;
 use crate::cmd_mod::bpftrace_major_minor_version;
 use crate::docs;
-use crate::log_mod::{self, HOVER};
-use crate::parser::{self, SyntaxLocation};
-use crate::probes::{
-    expand_probes, is_rawtracepoint_probe, is_tracepoint_probe, is_uprobe, kprobe_to_kfunc,
-    probe_sim_btf, probe_use_btf, provider_doc_name, Probes,
-};
 use crate::r#gen::completion::{
     bpftrace_config_variables, bpftrace_probe_providers, bpftrace_stdlib_helpers,
 };
-use crate::{from_utf16_position, get_document_state, unpack_text_document_info, DOCUMENTS_STATE};
+use crate::log_mod::{self, HOVER};
+use crate::parser::{self, SyntaxLocation};
+use crate::probes::{
+    Probes, expand_probes, is_rawtracepoint_probe, is_tracepoint_probe, is_uprobe, kprobe_to_kfunc,
+    probe_sim_btf, probe_use_btf, provider_doc_name,
+};
+use crate::{DOCUMENTS_STATE, from_utf16_position, get_document_state, unpack_text_document_info};
 use crate::{log_dbg, log_vdbg};
 
 fn hover_from_completion_items(items: &JsonValue, item_name: &str) -> Option<JsonValue> {
@@ -610,43 +610,19 @@ macro bar(@y) {
     fn test_hover_for_type_expressions() {
         let cases = [
             ("begin { $p = (struct path *)0; }", "path", "struct path *"),
-            (
-                "begin { $p = (struct path *)0; }",
-                "struct",
-                "struct path *",
-            ),
+            ("begin { $p = (struct path *)0; }", "struct", "struct path *"),
             ("begin { $p = (struct path *)0; }", "*", "struct path *"),
             ("begin { $n = (uint64)0; }", "uint64", "uint64"),
             ("begin { $p = (path)0; }", "path", "path"),
             ("begin { $n = sizeof(struct path); }", "path", "struct path"),
-            (
-                "begin { let $p: struct path **; }",
-                "path",
-                "struct path **",
-            ),
-            (
-                "begin { let $p: struct path[2]; }",
-                "path",
-                "struct path[2]",
-            ),
+            ("begin { let $p: struct path **; }", "path", "struct path **"),
+            ("begin { let $p: struct path[2]; }", "path", "struct path[2]"),
             ("begin { $p = (enum path)0; }", "path", "enum path"),
-            (
-                "begin { $n = offsetof(struct path, comm); }",
-                "path",
-                "struct path",
-            ),
+            ("begin { $n = offsetof(struct path, comm); }", "path", "struct path"),
             ("begin { $n = offsetof(path, comm); }", "path", "path"),
-            (
-                "begin { print(typeof(struct path *)); }",
-                "path",
-                "struct path *",
-            ),
+            ("begin { print(typeof(struct path *)); }", "path", "struct path *"),
             ("begin /sizeof(struct path) > 0/ {}", "path", "struct path"),
-            (
-                "macro example() { let $p: struct path *; }",
-                "path",
-                "struct path *",
-            ),
+            ("macro example() { let $p: struct path *; }", "path", "struct path *"),
             (
                 "begin { $p = (struct unresolved_hover_type *)0; }",
                 "unresolved_hover_type",
@@ -670,25 +646,15 @@ macro bar(@y) {
     fn test_hover_excludes_offsetof_members() {
         let cases = [
             ("begin { $n = offsetof(struct task_struct, comm); }", "comm"),
-            (
-                "begin { $n = offsetof(struct task_struct, comm.cpu); }",
-                "comm",
-            ),
-            (
-                "begin { $n = offsetof(struct task_struct, comm.cpu); }",
-                "cpu",
-            ),
+            ("begin { $n = offsetof(struct task_struct, comm.cpu); }", "comm"),
+            ("begin { $n = offsetof(struct task_struct, comm.cpu); }", "cpu"),
         ];
 
         for (text, token) in cases {
             let json_content = document_content_setup(text, 0, text.find(token).unwrap());
             let result = encode_hover(json_content);
 
-            assert_eq!(
-                result["result"],
-                JsonValue::Null,
-                "hover on {token:?} in {text:?}"
-            );
+            assert_eq!(result["result"], JsonValue::Null, "hover on {token:?} in {text:?}");
         }
     }
 
@@ -697,21 +663,13 @@ macro bar(@y) {
         let cases = [
             ("begin { $r = (comm = 1, cpu = 2); }", "comm", "comm = 1"),
             ("begin { $r = (comm = 1, cpu = 2); }", "cpu", "cpu = 2"),
-            (
-                "begin { $r = (comm = cpu, other = 1); }",
-                "comm",
-                "comm = cpu",
-            ),
+            ("begin { $r = (comm = cpu, other = 1); }", "comm", "comm = cpu"),
             (
                 "begin { $r = (comm = (struct path *)0, other = 1); }",
                 "comm",
                 "comm = (struct path *)0",
             ),
-            (
-                "macro example() { $r = (comm = 1, cpu = 2); }",
-                "comm",
-                "comm = 1",
-            ),
+            ("macro example() { $r = (comm = 1, cpu = 2); }", "comm", "comm = 1"),
         ];
 
         for (text, token, expected_field) in cases {
@@ -740,10 +698,7 @@ macro bar(@y) {
             let result = encode_hover(json_content);
             let hover = result["result"]["contents"].as_str().unwrap();
 
-            assert!(
-                hover.contains("bpf_get_current_comm"),
-                "hover in {text:?}: {hover:?}"
-            );
+            assert!(hover.contains("bpf_get_current_comm"), "hover in {text:?}: {hover:?}");
         }
     }
 
@@ -780,11 +735,7 @@ macro bar(@y) {
             let json_content = document_content_setup(text, 0, text.find(field).unwrap());
             let result = encode_hover(json_content);
 
-            assert_eq!(
-                result["result"],
-                JsonValue::Null,
-                "hover on {field:?} in {text:?}"
-            );
+            assert_eq!(result["result"], JsonValue::Null, "hover on {field:?} in {text:?}");
         }
     }
 
@@ -916,10 +867,7 @@ fentry:vmlinux:find_ge_pid {
         let result = encode_hover(json_content);
 
         let formatted_hover = result["result"]["contents"].as_str().unwrap();
-        let hover = formatted_hover
-            .split_whitespace()
-            .collect::<Vec<_>>()
-            .join(" ");
+        let hover = formatted_hover.split_whitespace().collect::<Vec<_>>().join(" ");
 
         println!("{hover:?}");
         assert!(hover.contains(r"of find_ge_pid"));
@@ -939,10 +887,7 @@ fentry:vmlinux:find_ge_pid {
         let result = encode_hover(json_content);
 
         let formatted_hover = result["result"]["contents"].as_str().unwrap();
-        let hover = formatted_hover
-            .split_whitespace()
-            .collect::<Vec<_>>()
-            .join(" ");
+        let hover = formatted_hover.split_whitespace().collect::<Vec<_>>().join(" ");
 
         println!("{hover:?}");
 
@@ -964,10 +909,7 @@ fentry:vmlinux:find_ge_pid {
         let result = encode_hover(json_content);
 
         let formatted_hover = result["result"]["contents"].as_str().unwrap();
-        let hover = formatted_hover
-            .split_whitespace()
-            .collect::<Vec<_>>()
-            .join(" ");
+        let hover = formatted_hover.split_whitespace().collect::<Vec<_>>().join(" ");
 
         println!("{hover:?}");
 
@@ -985,10 +927,7 @@ fentry:vmlinux:find_ge_pid {
         let formatted_hover = result["result"]["contents"].as_str().unwrap();
         assert_eq!(formatted_hover.lines().count(), 2);
 
-        let hover = formatted_hover
-            .split_whitespace()
-            .collect::<Vec<_>>()
-            .join(" ");
+        let hover = formatted_hover.split_whitespace().collect::<Vec<_>>().join(" ");
 
         assert!(hover.contains("unsigned int level;"));
     }
@@ -1003,10 +942,7 @@ fexit:vmlinux:find_ge_pid {
         let result = encode_hover(json_content);
 
         let formatted_hover = result["result"]["contents"].as_str().unwrap();
-        let hover = formatted_hover
-            .split_whitespace()
-            .collect::<Vec<_>>()
-            .join(" ");
+        let hover = formatted_hover.split_whitespace().collect::<Vec<_>>().join(" ");
 
         println!("{hover:?}");
         assert!(hover.contains(r"Return value of find_ge_pid"));
@@ -1026,10 +962,7 @@ fentry:vmlinux:find_ge_pid {
         let result = encode_hover(json_content);
 
         let formatted_hover = result["result"]["contents"].as_str().unwrap();
-        let hover = formatted_hover
-            .split_whitespace()
-            .collect::<Vec<_>>()
-            .join(" ");
+        let hover = formatted_hover.split_whitespace().collect::<Vec<_>>().join(" ");
 
         println!("{hover:?}");
         assert!(hover.contains(r"struct pid_namespace {"));
@@ -1052,10 +985,7 @@ tracepoint:dma:dma_alloc {
         let result = encode_hover(json_content);
 
         let formatted_hover = result["result"]["contents"].as_str().unwrap();
-        let hover = formatted_hover
-            .split_whitespace()
-            .collect::<Vec<_>>()
-            .join(" ");
+        let hover = formatted_hover.split_whitespace().collect::<Vec<_>>().join(" ");
 
         println!("{hover:?}");
         assert!(hover.contains(r" of dma_alloc"));
@@ -1083,10 +1013,7 @@ tracepoint:syscalls:sys_enter_openat2, {
         let formatted_hover = result["result"]["contents"].as_str().unwrap();
         assert_eq!(formatted_hover.lines().count(), 7);
 
-        let hover = formatted_hover
-            .split_whitespace()
-            .collect::<Vec<_>>()
-            .join(" ");
+        let hover = formatted_hover.split_whitespace().collect::<Vec<_>>().join(" ");
 
         println!("{hover:?}");
 
@@ -1109,10 +1036,7 @@ fentry:vmlinux:async_schedule_node_domain {
         let result = encode_hover(json_content);
 
         let formatted_hover = result["result"]["contents"].as_str().unwrap();
-        let hover = formatted_hover
-            .split_whitespace()
-            .collect::<Vec<_>>()
-            .join(" ");
+        let hover = formatted_hover.split_whitespace().collect::<Vec<_>>().join(" ");
 
         println!("{hover:?}");
         assert!(hover.contains("struct async_domain"));
@@ -1132,10 +1056,7 @@ fentry:vmlinux:async_schedule_node_domain {
         let formatted_hover = result["result"]["contents"].as_str().unwrap();
         assert_eq!(formatted_hover.lines().count(), 9);
 
-        let hover = formatted_hover
-            .split_whitespace()
-            .collect::<Vec<_>>()
-            .join(" ");
+        let hover = formatted_hover.split_whitespace().collect::<Vec<_>>().join(" ");
 
         println!("{hover:?}");
         assert!(hover.contains("Wildcard probe"));
@@ -1159,10 +1080,7 @@ tracepoint:xhci-hcd:xhci_dbc_alloc_request {
         let result = encode_hover(json_content);
 
         let formatted_hover = result["result"]["contents"].as_str().unwrap();
-        let hover = formatted_hover
-            .split_whitespace()
-            .collect::<Vec<_>>()
-            .join(" ");
+        let hover = formatted_hover.split_whitespace().collect::<Vec<_>>().join(" ");
 
         println!("{hover:?}");
         assert!(hover.contains(r"struct dbc_request {"));
@@ -1190,10 +1108,7 @@ tracepoint:xhci-hcd:xhci_dbc_alloc_request {
         let result = encode_hover(json_content);
 
         let formatted_hover = result["result"]["contents"].as_str().unwrap();
-        let hover = formatted_hover
-            .split_whitespace()
-            .collect::<Vec<_>>()
-            .join(" ");
+        let hover = formatted_hover.split_whitespace().collect::<Vec<_>>().join(" ");
 
         println!("{hover:?}");
         assert!(hover.contains("const struct device * dev;"));

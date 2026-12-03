@@ -1,12 +1,12 @@
 #![allow(clippy::single_char_add_str)]
 #![allow(clippy::let_and_return)]
 
-use json::{self, object, JsonValue};
+use json::{self, JsonValue, object};
 
 use std::{
     collections::HashMap,
     io::{self, Read, Write},
-    sync::{mpsc, Arc, LazyLock, Mutex, RwLock},
+    sync::{Arc, LazyLock, Mutex, RwLock, mpsc},
     thread,
     time::{Duration, Instant},
 };
@@ -72,11 +72,7 @@ impl DocumentsState {
 
         let syntax_tree = write_guard.parser.parse(text.as_bytes(), None);
 
-        let text_doc = Arc::new(TextDocument {
-            text,
-            version,
-            syntax_tree,
-        });
+        let text_doc = Arc::new(TextDocument { text, version, syntax_tree });
         write_guard.map.insert(uri, text_doc);
     }
 }
@@ -196,10 +192,7 @@ macro_rules! get_document_state {
             $line_nr,
             line_str,
             $char_nr,
-            line_str
-                .get($char_nr..)
-                .and_then(|suffix| suffix.chars().next())
-                .unwrap_or_default()
+            line_str.get($char_nr..).and_then(|suffix| suffix.chars().next()).unwrap_or_default()
         );
 
         let (loc, node) = parser::find_syntax_location(text, tree, $line_nr, $char_nr);
@@ -326,12 +319,7 @@ fn handle_notification(method: String, content: JsonValue) -> NotificationAction
             log_dbg!(NOTIF, "Client exiting");
             return NotificationAction::Exit;
         }
-        _ => log_dbg!(
-            NOTIF,
-            "Unhandled {} notification with content {}",
-            method,
-            content
-        ),
+        _ => log_dbg!(NOTIF, "Unhandled {} notification with content {}", method, content),
     }
 
     NotificationAction::None
@@ -414,10 +402,7 @@ fn encode_definition(content: JsonValue) -> JsonValue {
         let all_macros = parser::find_source_file_macros(&main_node, text);
         log_vdbg!(DEFIN, "All macros definitions: {:?}", all_macros);
 
-        if let Some(entry) = all_macros
-            .into_iter()
-            .find(|entry| entry.name() == call_name)
-        {
+        if let Some(entry) = all_macros.into_iter().find(|entry| entry.name() == call_name) {
             def_node = match entry {
                 parser::MacroEntry::Single(definition) => Some(definition.node),
                 parser::MacroEntry::Overloaded(overloads) => {
@@ -639,10 +624,7 @@ fn parser_diagnostic_message(text: &str, node: &tree_sitter::Node) -> String {
     if excerpt.is_empty() {
         "PARSE ERROR: Syntax error".to_string()
     } else {
-        format!(
-            "PARSE ERROR: Syntax error near '{}'",
-            excerpt.escape_debug()
-        )
+        format!("PARSE ERROR: Syntax error near '{}'", excerpt.escape_debug())
     }
 }
 
@@ -702,11 +684,7 @@ fn bpftrace_diag_single_line_error(
         }
     };
 
-    let tail = if tokens.len() > 4 {
-        tokens[4..].join(":")
-    } else {
-        "".to_string()
-    };
+    let tail = if tokens.len() > 4 { tokens[4..].join(":") } else { "".to_string() };
 
     let diag = object! {
         "range": { "start": { "line": start.row, "character": start.column}, "end": {"line": end.row, "character": end.column, }, },
@@ -727,16 +705,8 @@ fn bpftrace_diag_multi_line_error(tokens: &[&str]) -> Option<JsonValue> {
 
     let start_and_end: Vec<&str> = tokens[1].split("-").collect();
 
-    let line_nr = start_and_end
-        .first()?
-        .parse::<usize>()
-        .ok()?
-        .saturating_sub(1);
-    let end_line_nr = start_and_end
-        .get(1)?
-        .parse::<usize>()
-        .ok()?
-        .saturating_sub(1);
+    let line_nr = start_and_end.first()?.parse::<usize>().ok()?.saturating_sub(1);
+    let end_line_nr = start_and_end.get(1)?.parse::<usize>().ok()?.saturating_sub(1);
 
     let to_severity = |e: &str| -> u32 {
         match e.trim() {
@@ -745,11 +715,7 @@ fn bpftrace_diag_multi_line_error(tokens: &[&str]) -> Option<JsonValue> {
         }
     };
 
-    let tail = if tokens.len() > 3 {
-        tokens[3..].join(":")
-    } else {
-        "".to_string()
-    };
+    let tail = if tokens.len() > 3 { tokens[3..].join(":") } else { "".to_string() };
 
     let diag = object! {
         "range": { "start": { "line": line_nr, "character": 0}, "end": {"line": end_line_nr, "character": 0, }, },
@@ -774,17 +740,9 @@ fn bpftrace_diag_definitions_error(tokens: &[&str]) -> Option<JsonValue> {
     }
 
     let end_char_nr = tokens[2].parse::<usize>().ok()?;
-    let start_char_nr = if end_char_nr > 0 {
-        end_char_nr - 1
-    } else {
-        end_char_nr
-    };
+    let start_char_nr = if end_char_nr > 0 { end_char_nr - 1 } else { end_char_nr };
 
-    let msg = if tokens.len() > 4 {
-        tokens[4..].join(":")
-    } else {
-        "".to_string()
-    };
+    let msg = if tokens.len() > 4 { tokens[4..].join(":") } else { "".to_string() };
 
     let diag = object! {
         "range": { "start": { "line": line_nr, "character": start_char_nr}, "end": {"line": line_nr, "character": end_char_nr, }, },
@@ -844,18 +802,9 @@ fn parse_bpftrace_diagnostics(text: &str, stderr: &str) -> JsonValue {
 fn send_diag_command(uri: String, version: u64, diag_tx: &mpsc::Sender<DiagnosticsCommand>) {
     let start_time = Instant::now();
 
-    log_dbg!(
-        DIAGN,
-        "Send diagnostics command for uri {} version {}",
-        uri,
-        version,
-    );
+    log_dbg!(DIAGN, "Send diagnostics command for uri {} version {}", uri, version,);
 
-    let diag_req = DiagnosticsRequest {
-        uri,
-        version,
-        start_time,
-    };
+    let diag_req = DiagnosticsRequest { uri, version, start_time };
 
     let _ = diag_tx.send(DiagnosticsCommand::DiagRequest(diag_req));
 }
@@ -879,11 +828,7 @@ fn do_diagnostics(uri: String, diag_tx: &mpsc::Sender<DiagnosticsCommand>) -> Op
         && tree.root_node().has_error()
     {
         let diagnostics = do_parser_diagnostics(&text_doc.text, &tree.root_node());
-        let diag_results = DiagnosticsResutls {
-            uri,
-            version,
-            diagnostics,
-        };
+        let diag_results = DiagnosticsResutls { uri, version, diagnostics };
 
         return publish_diagnostics(diag_results);
     }
@@ -899,12 +844,7 @@ fn send_diag_exit(diag_tx: &mpsc::Sender<DiagnosticsCommand>) {
 
 fn publish_diagnostics(diag_results: DiagnosticsResutls) -> Option<JsonValue> {
     let uri = &diag_results.uri;
-    log_dbg!(
-        DIAGN,
-        "Got diagnostics results for uri: {} version {}",
-        uri,
-        diag_results.version
-    );
+    log_dbg!(DIAGN, "Got diagnostics results for uri: {} version {}", uri, diag_results.version);
 
     let text_doc = DOCUMENTS_STATE.get(uri)?;
 
@@ -1094,10 +1034,7 @@ fn send_out_message(
     content: JsonValue,
     start_time: Instant,
 ) {
-    let msg = LspServerMessage {
-        content,
-        start_time,
-    };
+    let msg = LspServerMessage { content, start_time };
     if let Err(err) = output_tx.send(OutputCommand::SendToClient(msg)) {
         log_err!("Output channel send error {}", err);
     }
@@ -1114,9 +1051,7 @@ fn thread_output(output_rx: mpsc::Receiver<OutputCommand>) {
         let body = lsp_server_message.content.dump();
         let msg = format!("Content-Length: {}\r\n\r\n{}\r\n", body.len() + 2, body);
 
-        let result = stdout
-            .write_all(msg.as_bytes())
-            .and_then(|()| stdout.flush());
+        let result = stdout.write_all(msg.as_bytes()).and_then(|()| stdout.flush());
 
         let time_diff = lsp_server_message.start_time.elapsed();
         log_dbg!(PROTO, "Processing time {:?}", time_diff);
@@ -1165,12 +1100,7 @@ fn thread_input(mpsc_tx: mpsc::Sender<MpscMessage>, output_tx: mpsc::Sender<Outp
             _ => false,
         };
 
-        let lsp_client_msg = LspClientMessage {
-            msg_type,
-            method,
-            content,
-            start_time,
-        };
+        let lsp_client_msg = LspClientMessage { msg_type, method, content, start_time };
 
         let res = mpsc_tx.send(MpscMessage::ClientMessage(lsp_client_msg));
         if let Err(err) = res {
@@ -1217,11 +1147,7 @@ fn thread_diagnostics(
 
                     let diagnostics = do_bpftrace_diagnostics(&text_doc.text);
 
-                    let diag_results = DiagnosticsResutls {
-                        uri,
-                        version,
-                        diagnostics,
-                    };
+                    let diag_results = DiagnosticsResutls { uri, version, diagnostics };
                     if let Some(message) = publish_diagnostics(diag_results) {
                         log_dbg!(DIAGN, "Send diagnostics: {}", message);
                         send_out_message(&output_tx, message, diag_req.start_time);
@@ -1280,9 +1206,7 @@ fn main() {
             thread::spawn(probes::init_available_traces);
 
             let diag_output_tx = output_tx.clone();
-            diag_handle = Some(thread::spawn(move || {
-                thread_diagnostics(diag_output_tx, diag_rx)
-            }));
+            diag_handle = Some(thread::spawn(move || thread_diagnostics(diag_output_tx, diag_rx)));
 
             thread::spawn(move || {
                 let _ = perms_handle.join();
@@ -1294,13 +1218,7 @@ fn main() {
         Err(e) => WARNINGS_TO_CLIENT.push(WarningType::NoBpftrace, e),
     }
 
-    log_dbg!(
-        PROTO,
-        "{} {} initalized after {:?}",
-        PKG_NAME,
-        PKG_VERSION,
-        start.elapsed()
-    );
+    log_dbg!(PROTO, "{} {} initalized after {:?}", PKG_NAME, PKG_VERSION, start.elapsed());
 
     let mut initialized = false;
     let mut after_shutdown = false;
@@ -1320,12 +1238,7 @@ fn main() {
             }
         };
 
-        let LspClientMessage {
-            msg_type,
-            method,
-            content,
-            start_time,
-        } = lsp_client_msg;
+        let LspClientMessage { msg_type, method, content, start_time } = lsp_client_msg;
 
         match msg_type {
             LspMessageType::Request(id) => {
@@ -1402,7 +1315,7 @@ fn main() {
 
 #[cfg(test)]
 pub mod test_support {
-    use json::{object, JsonValue};
+    use json::{JsonValue, object};
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     use crate::DOCUMENTS_STATE;
@@ -1410,10 +1323,8 @@ pub mod test_support {
     static URI_COUNTER: AtomicUsize = AtomicUsize::new(0);
 
     pub fn document_content_setup(text: &str, line_nr: usize, char_nr: usize) -> JsonValue {
-        let uri = format!(
-            "file:///completion_test{}.bt",
-            URI_COUNTER.fetch_add(1, Ordering::Relaxed)
-        );
+        let uri =
+            format!("file:///completion_test{}.bt", URI_COUNTER.fetch_add(1, Ordering::Relaxed));
 
         DOCUMENTS_STATE.set(uri.to_string(), text.to_string(), 1);
 
@@ -1438,10 +1349,7 @@ mod tests {
     static URI_COUNTER: AtomicUsize = AtomicUsize::new(0);
 
     fn document_content_setup(text: &str, line_nr: usize, char_nr: usize) -> JsonValue {
-        let uri = format!(
-            "file:///main_test{}.bt",
-            URI_COUNTER.fetch_add(1, Ordering::Relaxed)
-        );
+        let uri = format!("file:///main_test{}.bt", URI_COUNTER.fetch_add(1, Ordering::Relaxed));
 
         DOCUMENTS_STATE.set(uri.to_string(), text.to_string(), 1);
 
@@ -1470,10 +1378,7 @@ mod tests {
         let diagnostics = do_parser_diagnostics(text, &tree.root_node());
 
         assert!(diagnostics.members().any(|diagnostic| {
-            diagnostic["message"]
-                .as_str()
-                .unwrap()
-                .contains("PARSE ERROR: Expected '}'")
+            diagnostic["message"].as_str().unwrap().contains("PARSE ERROR: Expected '}'")
         }));
     }
 
@@ -1499,10 +1404,7 @@ mod tests {
         let msg = r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"capabilities":{"general":{"positionEncodings":["utf-16"]}}}}"#;
 
         let (msg_type, method, _content) = decode_message(json::parse(msg).unwrap());
-        assert!(matches!(
-            msg_type,
-            LspMessageType::Request(LspRequestId::IdInteger(1))
-        ));
+        assert!(matches!(msg_type, LspMessageType::Request(LspRequestId::IdInteger(1))));
 
         assert!(method == "initialize");
     }
@@ -1529,10 +1431,7 @@ mod tests {
         assert_eq!(resp["jsonrpc"].as_str(), Some(JSON_RPC_VERSION));
         assert_eq!(resp["id"].as_str(), Some("request-1"));
         assert_eq!(resp["error"]["code"].as_i32(), Some(-32601));
-        assert_eq!(
-            resp["error"]["message"].as_str(),
-            Some("Method not found: unknown/method")
-        );
+        assert_eq!(resp["error"]["message"].as_str(), Some("Method not found: unknown/method"));
     }
 
     #[test]

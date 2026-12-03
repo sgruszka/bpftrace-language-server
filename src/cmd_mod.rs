@@ -77,17 +77,9 @@ pub fn bpftrace_major_minor_version() -> (u16, u16) {
 fn sudo_bpftrace_command(use_sudo: bool, args: &[&str]) -> io::Result<Output> {
     // TODO: we do not handle args correctly in custom command,
     // at minimum add information in README.md
-    let cmd_str = if let Some(custom_cmd) = CUSTOM_COMMAND.get() {
-        custom_cmd
-    } else {
-        "bpftrace"
-    };
+    let cmd_str = if let Some(custom_cmd) = CUSTOM_COMMAND.get() { custom_cmd } else { "bpftrace" };
 
-    let mut cmd = if use_sudo {
-        Command::new("sudo")
-    } else {
-        Command::new(cmd_str)
-    };
+    let mut cmd = if use_sudo { Command::new("sudo") } else { Command::new(cmd_str) };
 
     if use_sudo {
         cmd.args(["-n", cmd_str]);
@@ -111,11 +103,7 @@ pub fn bpftrace_list_probes(probe_match: &str, _uprobe: bool) -> Option<String> 
 }
 
 pub fn bpftrace_list_probes_verbose(probes_str: &str) -> Option<String> {
-    let cmd_str = if let Some(custom_cmd) = CUSTOM_COMMAND.get() {
-        custom_cmd
-    } else {
-        "bpftrace"
-    };
+    let cmd_str = if let Some(custom_cmd) = CUSTOM_COMMAND.get() { custom_cmd } else { "bpftrace" };
 
     // TODO: this depends on setup_bpftrace_root_permissions() finish
     // Need to wait or do something similar like in bpftrace_command()
@@ -193,12 +181,7 @@ fn parse_version(version: &str) -> Option<Version> {
     let minor = nums.next()?.parse().ok()?;
     let patch = nums.next()?.parse().ok()?;
 
-    Some(Version {
-        major,
-        minor,
-        patch,
-        hash,
-    })
+    Some(Version { major, minor, patch, hash })
 }
 
 fn bpftrace_properties(ver: Version) -> Bpftrace {
@@ -229,17 +212,9 @@ fn bpftrace_properties_from_version() -> Result<Bpftrace, io::Error> {
 }
 
 pub fn get_used_command() -> String {
-    let cmd = if let Some(custom_cmd) = CUSTOM_COMMAND.get() {
-        custom_cmd
-    } else {
-        "bpftrace"
-    };
+    let cmd = if let Some(custom_cmd) = CUSTOM_COMMAND.get() { custom_cmd } else { "bpftrace" };
 
-    if USE_SUDO.get().copied().unwrap_or(false) {
-        format!("sudo {}", cmd)
-    } else {
-        cmd.to_string()
-    }
+    if USE_SUDO.get().copied().unwrap_or(false) { format!("sudo {}", cmd) } else { cmd.to_string() }
 }
 
 pub fn init_bpftrace(custom_cmd_opt: Option<String>) -> Result<(), String> {
@@ -290,11 +265,7 @@ pub fn setup_bpftrace_root_permissions() -> Result<(), String> {
         }
     }
 
-    log_dbg!(
-        CMAND,
-        "'{cmd}' command is root capable, detected after {:?} ",
-        start.elapsed()
-    );
+    log_dbg!(CMAND, "'{cmd}' command is root capable, detected after {:?} ", start.elapsed());
 
     Ok(())
 }

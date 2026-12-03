@@ -2,7 +2,7 @@ use std::env;
 use std::fs::File;
 use std::io::Write;
 use std::process;
-use std::sync::{mpsc, OnceLock};
+use std::sync::{OnceLock, mpsc};
 use std::thread;
 
 pub const PROTO: u32 = 1 << 0;
@@ -128,11 +128,7 @@ pub fn create_logger(filename_opt: Option<String>) -> Result<(), std::io::Error>
                 }
             }
 
-            if mask == 0 {
-                DEFAULT_MASK
-            } else {
-                mask
-            }
+            if mask == 0 { DEFAULT_MASK } else { mask }
         }
         Err(_) => DEFAULT_MASK,
     };
@@ -165,26 +161,13 @@ pub fn create_logger(filename_opt: Option<String>) -> Result<(), std::io::Error>
         }
     });
 
-    LOGGER
-        .set(Logger {
-            mask,
-            verbose_debug: verbose_level,
-            sender: tx,
-        })
-        .map_err(|_| {
-            std::io::Error::new(
-                std::io::ErrorKind::AlreadyExists,
-                "Logger already initialized",
-            )
-        })
+    LOGGER.set(Logger { mask, verbose_debug: verbose_level, sender: tx }).map_err(|_| {
+        std::io::Error::new(std::io::ErrorKind::AlreadyExists, "Logger already initialized")
+    })
 }
 
 pub fn is_verbose() -> bool {
-    if let Some(logger) = LOGGER.get() {
-        logger.verbose_debug != 0
-    } else {
-        false
-    }
+    if let Some(logger) = LOGGER.get() { logger.verbose_debug != 0 } else { false }
 }
 
 pub fn log_fn(txt: String) {

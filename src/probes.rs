@@ -162,13 +162,7 @@ fn probe_properties(probe: &str) -> ProbeProperties {
         has_args = true;
     }
 
-    ProbeProperties {
-        has_args,
-        has_retval,
-        has_arg_n,
-        use_btf,
-        use_kfunc_for_kprobe,
-    }
+    ProbeProperties { has_args, has_retval, has_arg_n, use_btf, use_kfunc_for_kprobe }
 }
 
 fn bpftrace_get_traces_list() -> Option<String> {
@@ -184,11 +178,7 @@ fn bpftrace_get_traces_list() -> Option<String> {
         return None;
     };
 
-    log_dbg!(
-        PROBE,
-        "Got list of available traces after {:?}",
-        start.elapsed()
-    );
+    log_dbg!(PROBE, "Got list of available traces after {:?}", start.elapsed());
 
     log_vdbg!(PROBE, "List of available traces: \n{traces}\n");
     Some(traces)
@@ -276,16 +266,10 @@ impl Probes {
             }
         }
 
-        Probes {
-            probes_vec,
-            btf_probe_args,
-            properties,
-        }
+        Probes { probes_vec, btf_probe_args, properties }
     }
 }
 
 pub fn available_traces() -> Option<&'static str> {
-    AVAILABE_TRACES
-        .get_or_init(bpftrace_get_traces_list)
-        .as_deref()
+    AVAILABE_TRACES.get_or_init(bpftrace_get_traces_list).as_deref()
 }
