@@ -265,6 +265,20 @@ fn add_source_file_macros(node: &Node, text: &str, file_name: &str, items: &mut 
     }
 }
 
+fn add_source_file_defines(node: &Node, text: &str, items: &mut JsonValue) {
+    for (name, range) in parser::find_source_file_defines(node, text) {
+        let Some(directive) = text.get(range) else {
+            continue;
+        };
+        let item = object! {
+            "label": name,
+            "kind": CompletionItemKind::Constant,
+            "documentation": directive,
+        };
+        let _ = items.push(item);
+    }
+}
+
 fn add_retval(probes: &Probes, items: &mut JsonValue) {
     let (details, docs) =
         docs::get_details_and_docs_by_btf(probes, vec!["retval"], false).unwrap_or_default();
@@ -393,6 +407,7 @@ fn add_completion_items_for_block(
         bpftrace_stdlib_helpers(items, bpftrace_major_minor_version());
         add_block_keywords(items);
         add_source_file_macros(node, text, file_name, items);
+        add_source_file_defines(node, text, items);
     }
 }
 
@@ -1238,6 +1253,21 @@ mod tests {
         for p in probes_vec {
             compare_btf_and_cmd(p);
         }
+    }
+
+    #[test]
+    fn test_define_completion() {
+        let text = r#"
+#define MAX 64
+
+begin {
+  print(MA);
+}
+"#;
+        let result = encode_completion(document_content_setup(text, 4, 10));
+
+        let item = result["result"]["items"].members().find(|item| item["label"] == "MAX").unwrap();
+        assert!(item["documentation"].as_str().unwrap().contains("#define MAX 64"));
     }
 
     #[test]
