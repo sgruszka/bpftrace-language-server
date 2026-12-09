@@ -1,33 +1,51 @@
-use std::ops::Range;
+use std::{
+    ops::Range,
+    sync::{LazyLock, Mutex},
+};
 
 use tree_sitter::{Parser, Query, QueryCursor, StreamingIterator};
 
 use crate::{log_err, log_mod};
 
-pub fn find_defines(source: &str) -> Vec<(&str, Range<usize>)> {
-    // The C grammar expects a newline after a preprocessor directive.
-    let mut c_source = source.to_owned();
-    c_source.push('\n');
+struct CParser {
+    parser: Mutex<Parser>,
+    find_defines: Query,
+}
 
+static C_PARSER: LazyLock<Option<CParser>> = LazyLock::new(|| {
     let language = tree_sitter_c::LANGUAGE.into();
     let mut parser = Parser::new();
     if let Err(error) = parser.set_language(&language) {
         log_err!("Failed to load the C grammar: {error}");
-        return Vec::new();
+        return None;
     }
-    let Some(tree) = parser.parse(&c_source, None) else {
+    let find_defines =
+        match Query::new(&language, "[(preproc_def) (preproc_function_def)] @definition") {
+            Ok(query) => query,
+            Err(error) => {
+                log_err!("Failed to query C macro definitions: {error}");
+                return None;
+            }
+        };
+
+    Some(CParser { parser: Mutex::new(parser), find_defines })
+});
+
+pub fn find_defines(source: &str) -> Vec<(&str, Range<usize>)> {
+    let Some(c) = C_PARSER.as_ref() else {
         return Vec::new();
     };
-    let query = match Query::new(&language, "[(preproc_def) (preproc_function_def)] @definition") {
-        Ok(query) => query,
-        Err(error) => {
-            log_err!("Failed to query C macro definitions: {error}");
-            return Vec::new();
-        }
+    // The C grammar expects a newline after a preprocessor directive.
+    let mut c_source = source.to_owned();
+    c_source.push('\n');
+
+    let tree = c.parser.lock().unwrap().parse(&c_source, None);
+    let Some(tree) = tree else {
+        return Vec::new();
     };
 
     let mut cursor = QueryCursor::new();
-    let mut matches = cursor.matches(&query, tree.root_node(), c_source.as_bytes());
+    let mut matches = cursor.matches(&c.find_defines, tree.root_node(), c_source.as_bytes());
     let mut definitions = Vec::new();
     while let Some(matched) = matches.next() {
         let definition = matched.captures()[0].node;
