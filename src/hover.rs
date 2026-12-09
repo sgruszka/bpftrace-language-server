@@ -34,21 +34,15 @@ fn hover_from_completion_items(items: &JsonValue, item_name: &str) -> Option<Jso
     })
 }
 
-fn encode_hover_for_function(node: &Node, text: &str) -> JsonValue {
-    let empty_data = object! { "result": JsonValue::Null };
-
+fn encode_hover_for_builtin(node: &Node, text: &str) -> Option<JsonValue> {
     let Ok(func) = node.utf8_text(text.as_bytes()) else {
-        return empty_data;
+        return None;
     };
 
     let mut items = JsonValue::new_array();
     bpftrace_stdlib_helpers(&mut items, bpftrace_major_minor_version());
 
-    let Some(hover) = hover_from_completion_items(&items, func) else {
-        return empty_data;
-    };
-
-    hover
+    hover_from_completion_items(&items, func)
 }
 
 fn encode_hover_for_macro_definition(node: &Node, text: &str, file_name: &str) -> JsonValue {
@@ -65,12 +59,18 @@ fn encode_hover_for_macro_definition(node: &Node, text: &str, file_name: &str) -
 }
 
 fn encode_hover_for_identifier(node: &Node, text: &str, file_name: &str) -> JsonValue {
+    let empty_data = object! { "result": JsonValue::Null };
     // TODO: identifier can also be a #define name.
     let Ok(name) = node.utf8_text(text.as_bytes()) else {
-        return object! { "result": JsonValue::Null };
+        return empty_data;
     };
 
-    if let Some(definition) = parser::find_source_file_macros(node, text)
+    let is_call = parser::is_callee_identifer(node);
+    if !is_call && parser::is_bare_builtin(name) {
+        return encode_hover_for_builtin(node, text).unwrap_or(empty_data);
+    }
+
+    if let Some(macro_def) = parser::find_source_file_macros(node, text)
         .into_iter()
         .find(|entry| entry.name() == name)
         .and_then(|entry| match entry {
@@ -80,10 +80,10 @@ fn encode_hover_for_identifier(node: &Node, text: &str, file_name: &str) -> Json
             }
         })
     {
-        return encode_hover_for_macro_definition(&definition, text, file_name);
+        return encode_hover_for_macro_definition(&macro_def, text, file_name);
     }
 
-    encode_hover_for_function(node, text)
+    encode_hover_for_builtin(node, text).unwrap_or(empty_data)
 }
 
 fn encode_hover_for_syntax(node: &Node, text: &str) -> JsonValue {
@@ -473,6 +473,20 @@ begin {
         assert!(hover.contains(r"Definition at completion_test"));
         assert!(hover.contains(r".bt:3"));
         assert!(hover.contains(r"@values[1] = 7"));
+    }
+
+    #[test]
+    fn test_hover_for_macro_overriding_stdlib() {
+        let text = r#"
+macro cpu() { 42 }
+
+begin {
+  print(cpu());
+}
+"#;
+        let result = encode_hover(document_content_setup(text, 4, 8));
+
+        assert!(result["result"]["contents"].as_str().unwrap().contains("macro cpu()"));
     }
 
     #[test]

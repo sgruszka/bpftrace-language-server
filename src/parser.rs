@@ -225,6 +225,19 @@ pub fn is_location_function_call<'t>(
     location_within_query_match(text, main_node, query, line_nr, char_nr)
 }
 
+pub fn is_callee_identifer(node: &Node) -> bool {
+    node.parent().is_some_and(|parent| {
+        parent.kind() == "call_expression" && parent.child_by_field_name("function") == Some(*node)
+    })
+}
+
+pub fn is_bare_builtin(name: &str) -> bool {
+    matches!(name, "args" | "ctx" | "kstack" | "nsecs" | "pid" | "tid" | "ustack")
+        || name
+            .strip_prefix("arg")
+            .is_some_and(|suffix| !suffix.is_empty() && suffix.bytes().all(|b| b.is_ascii_digit()))
+}
+
 fn is_type_node(node: &Node) -> bool {
     matches!(
         node.kind(),
