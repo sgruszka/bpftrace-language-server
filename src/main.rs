@@ -13,6 +13,7 @@ use std::{
 
 mod args;
 mod btf_rd;
+mod c_parser;
 mod cmd_mod;
 mod completion;
 mod docs;

@@ -14,6 +14,7 @@ btf_fwd_resolve = []
 json = "0.12.4"
 tree-sitter = "0.27.1"
 tree-sitter-bpftrace = "0.6"
+tree-sitter-c = "0.24"
 binrw = "0.15"
 enum_dispatch = "0.3"
 memmap2 = "0.9.10"

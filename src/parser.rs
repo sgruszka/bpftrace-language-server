@@ -1,5 +1,8 @@
+use std::ops::Range;
+
 use tree_sitter::{Node, Point, Query, QueryCursor, StreamingIterator, Tree};
 
+use crate::c_parser;
 use crate::log_mod::{self, PARSE};
 use crate::{log_dbg, log_err};
 
@@ -978,6 +981,27 @@ pub fn find_source_file_macros<'t>(this_node: &Node<'t>, text: &str) -> Vec<Macr
     macros
 }
 
+pub fn find_source_file_defines<'s>(node: &Node, text: &'s str) -> Vec<(&'s str, Range<usize>)> {
+    let Some(source_file) = node_to_source_file(*node) else {
+        return Vec::new();
+    };
+    let mut cursor = source_file.walk();
+    let Some(preamble) =
+        source_file.named_children(&mut cursor).find(|child| child.kind() == "preamble")
+    else {
+        return Vec::new();
+    };
+    let Some(source) = text.get(preamble.byte_range()) else {
+        return Vec::new();
+    };
+
+    let offset = preamble.start_byte();
+    c_parser::find_defines(source)
+        .into_iter()
+        .map(|(name, range)| (name, offset + range.start..offset + range.end))
+        .collect()
+}
+
 fn find_name_in_query_matches<'t, Cmp>(
     text: &str,
     root_node: &Node<'t>,
@@ -1707,6 +1731,26 @@ tracepoint:syscalls:sys_exit_wait4
         assert_eq!(variables.len(), 2);
         assert_eq!(variables[0].0, "@out[]");
         assert_eq!(variables[1].0, "@stamp[]");
+    }
+
+    #[test]
+    fn test_find_source_file_define() {
+        let text = r#"
+#if 1
+#define VALUE 42
+#endif
+
+begin {
+  print(VALUE);
+}
+"#;
+        let tree = setup_syntax_tree(text);
+        let definitions = find_source_file_defines(&tree.root_node(), text);
+
+        assert_eq!(definitions.len(), 1);
+        let (name, range) = &definitions[0];
+        assert_eq!(*name, "VALUE");
+        assert_eq!(text.get(range.clone()), Some("#define VALUE 42"));
     }
 
     #[test]
