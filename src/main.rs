@@ -43,17 +43,11 @@ pub struct TextDocument {
 
 pub struct DocumentsData {
     map: HashMap<String, Arc<TextDocument>>,
-    parser: tree_sitter::Parser,
 }
 
 impl DocumentsData {
     fn new() -> Self {
-        let map = HashMap::new();
-        let mut parser = tree_sitter::Parser::new();
-        parser
-            .set_language(&tree_sitter_bpftrace::LANGUAGE.into())
-            .expect("Error loading bpftrace grammar"); //TODO
-        Self { map, parser }
+        Self { map: HashMap::new() }
     }
 }
 
@@ -71,7 +65,7 @@ impl DocumentsState {
     fn set(&self, uri: String, text: String, version: u64) {
         let mut write_guard = self.0.write().unwrap();
 
-        let syntax_tree = write_guard.parser.parse(text.as_bytes(), None);
+        let syntax_tree = parser::parse(&text);
 
         let text_doc = Arc::new(TextDocument { text, version, syntax_tree });
         write_guard.map.insert(uri, text_doc);
@@ -1192,6 +1186,7 @@ fn main() {
 
     let output_handle = thread::spawn(move || thread_output(output_rx));
     let input_handle = thread::spawn(move || thread_input(mpsc_tx, input_output_tx));
+    thread::spawn(parser::init);
 
     let (diag_tx, diag_rx) = mpsc::channel::<DiagnosticsCommand>();
     let mut diag_handle = None;

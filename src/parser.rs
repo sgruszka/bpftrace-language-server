@@ -1,10 +1,69 @@
-use std::ops::Range;
+use std::{
+    ops::Range,
+    sync::{LazyLock, Mutex},
+};
 
-use tree_sitter::{Node, Point, Query, QueryCursor, StreamingIterator, Tree};
+use tree_sitter::{Node, Parser, Point, Query, QueryCursor, StreamingIterator, Tree};
 
 use crate::c_parser;
 use crate::log_mod::{self, PARSE};
 use crate::{log_dbg, log_err};
+
+struct BpftraceParser {
+    parser: Mutex<Parser>,
+    syntax_location: Option<Query>,
+    function_calls: Option<Query>,
+    map_variables: Option<Query>,
+    error_location: Option<Query>,
+    errors: Option<Query>,
+    map_assignments: Option<Query>,
+}
+
+static BPFTRACE_PARSER: LazyLock<BpftraceParser> = LazyLock::new(|| {
+    let language = tree_sitter_bpftrace::LANGUAGE.into();
+    let mut parser = Parser::new();
+    parser.set_language(&language).expect("Error loading bpftrace grammar");
+
+    let compile = |source: &str| match Query::new(&language, source) {
+        Ok(query) => Some(query),
+        Err(error) => {
+            log_err!("Failed to compile bpftrace query: {error}");
+            None
+        }
+    };
+
+    BpftraceParser {
+        parser: Mutex::new(parser),
+        syntax_location: compile(
+            r#"
+            [
+                (probes_list) @probe_list
+                (predicate) @predicate
+                (action) @action
+                (block_comment) @block_comment
+                (line_comment) @line_comment
+                (string_literal) @string_literal
+                (macro_definition) @macro_definition
+                (map_declaration) @map_declaration
+                (config_block) @config_block
+            ]
+            "#,
+        ),
+        function_calls: compile("(call_expression function: (identifier) @func_identifier)"),
+        map_variables: compile("(map_variable) @map_variable"),
+        error_location: compile("(ERROR) @ERROR"),
+        errors: compile("[(ERROR) @ERROR (MISSING) @MISSING]"),
+        map_assignments: compile("(assignment_statement left: (map_variable) @map.lhs)"),
+    }
+});
+
+pub fn init() {
+    LazyLock::force(&BPFTRACE_PARSER);
+}
+
+pub fn parse(text: &str) -> Option<Tree> {
+    BPFTRACE_PARSER.parser.lock().unwrap().parse(text.as_bytes(), None)
+}
 
 // Syntax tree nodes we are interested in in context of completion
 #[derive(Debug, PartialEq)]
@@ -77,32 +136,14 @@ pub fn find_syntax_location<'t>(
     line_nr: usize,
     char_nr: usize,
 ) -> (SyntaxLocation, Node<'t>) {
-    let query_str = r#"
-    [
-        (probes_list) @probe_list
-        (predicate) @predicate
-        (action) @action
-        (block_comment) @block_comment
-        (line_comment) @line_comment
-        (string_literal) @string_literal
-        (macro_definition) @macro_definition
-        (map_declaration) @map_declaration
-        (config_block) @config_block
-    ]
-    "#;
-
     let mut ret = (SyntaxLocation::SourceFile, tree.root_node());
 
-    let query = match Query::new(&tree_sitter_bpftrace::LANGUAGE.into(), query_str) {
-        Ok(q) => q,
-        Err(e) => {
-            log_err!("Tree-sitter error: {}", e);
-            return ret;
-        }
+    let Some(query) = BPFTRACE_PARSER.syntax_location.as_ref() else {
+        return ret;
     };
 
     let mut query_cursor = QueryCursor::new();
-    let mut matches = query_cursor.matches(&query, tree.root_node(), text.as_bytes());
+    let mut matches = query_cursor.matches(query, tree.root_node(), text.as_bytes());
 
     let mut current_node: Option<Node> = None;
 
@@ -180,22 +221,8 @@ pub fn is_location_function_call<'t>(
     line_nr: usize,
     char_nr: usize,
 ) -> Option<Node<'t>> {
-    let query_str = r#"
-    [
-        (call_expression
-          function: (identifier) @func_identifier)
-    ]
-    "#;
-
-    let query = match Query::new(&tree_sitter_bpftrace::LANGUAGE.into(), query_str) {
-        Ok(q) => q,
-        Err(e) => {
-            log_err!("Tree-sitter error: {}", e);
-            return None;
-        }
-    };
-
-    location_within_query_match(text, main_node, &query, line_nr, char_nr)
+    let query = BPFTRACE_PARSER.function_calls.as_ref()?;
+    location_within_query_match(text, main_node, query, line_nr, char_nr)
 }
 
 fn is_type_node(node: &Node) -> bool {
@@ -301,19 +328,7 @@ pub fn is_location_map_variable<'t>(
         return None;
     }
 
-    let query_str = r#"
-    [
-        (map_variable) @map_variable
-    ]
-    "#;
-
-    let query = match Query::new(&tree_sitter_bpftrace::LANGUAGE.into(), query_str) {
-        Ok(q) => q,
-        Err(e) => {
-            log_err!("Tree-sitter error: {}", e);
-            return None;
-        }
-    };
+    let query = BPFTRACE_PARSER.map_variables.as_ref()?;
 
     log_dbg!(PARSE, "Location for map_variable {name} full_name {full_name}");
 
@@ -321,7 +336,7 @@ pub fn is_location_map_variable<'t>(
         if let Some(source_file) = node_to_source_file(*main_node) {
             let cmp =
                 |map_full_name: &str, name: &str| map_variable_name(map_full_name) == Some(name);
-            find_name_in_query_matches(text, &source_file, &query, name, cmp)
+            find_name_in_query_matches(text, &source_file, query, name, cmp)
         } else {
             Vec::new()
         }
@@ -554,41 +569,17 @@ pub fn find_error_location<'t>(
     line_nr: usize,
     char_nr: usize,
 ) -> Option<Node<'t>> {
-    let query_str = r#"
-    [
-        (ERROR) @ERROR;
-    ]
-    "#;
-
-    let query = match Query::new(&tree_sitter_bpftrace::LANGUAGE.into(), query_str) {
-        Ok(q) => q,
-        Err(e) => {
-            log_err!("Tree-sitter error: {}", e);
-            return None;
-        }
-    };
-
-    location_within_query_match(text, root_node, &query, line_nr, char_nr)
+    let query = BPFTRACE_PARSER.error_location.as_ref()?;
+    location_within_query_match(text, root_node, query, line_nr, char_nr)
 }
 
 pub fn find_errors<'t>(text: &str, root_node: &Node<'t>) -> Vec<Node<'t>> {
-    let query_str = r#"
-    [
-        (ERROR) @ERROR
-        (MISSING) @MISSING
-    ]
-    "#;
-
-    let query = match Query::new(&tree_sitter_bpftrace::LANGUAGE.into(), query_str) {
-        Ok(q) => q,
-        Err(e) => {
-            log_err!("Tree-sitter error: {}", e);
-            return Vec::new();
-        }
+    let Some(query) = BPFTRACE_PARSER.errors.as_ref() else {
+        return Vec::new();
     };
 
     let mut query_cursor = QueryCursor::new();
-    let mut matches = query_cursor.matches(&query, *root_node, text.as_bytes());
+    let mut matches = query_cursor.matches(query, *root_node, text.as_bytes());
 
     let mut results: Vec<Node> = vec![];
 
@@ -607,21 +598,12 @@ pub fn find_all_map_variable_assignments<'t>(text: &str, main_node: &Node<'t>) -
         return Vec::new();
     };
 
-    let query_str = r#"
-        (assignment_statement
-          left: (map_variable) @map.lhs)
-    "#;
-
-    let query = match Query::new(&tree_sitter_bpftrace::LANGUAGE.into(), query_str) {
-        Ok(q) => q,
-        Err(e) => {
-            log_err!("Tree-sitter error: {}", e);
-            return Vec::new();
-        }
+    let Some(query) = BPFTRACE_PARSER.map_assignments.as_ref() else {
+        return Vec::new();
     };
 
     let mut query_cursor = QueryCursor::new();
-    let mut matches = query_cursor.matches(&query, source_file, text.as_bytes());
+    let mut matches = query_cursor.matches(query, source_file, text.as_bytes());
 
     let mut results: Vec<Node> = vec![];
 
@@ -1041,24 +1023,12 @@ pub fn find_source_file_func_calls<'t>(
     };
     assert_eq!(source_file.kind(), "source_file");
 
-    let query_str = r#"
-    [
-        (call_expression
-          function: (identifier) @func_identifier)
-    ]
-    "#;
-
-    // TODO save compiled query and reuse it
-    let query = match Query::new(&tree_sitter_bpftrace::LANGUAGE.into(), query_str) {
-        Ok(q) => q,
-        Err(e) => {
-            log_err!("Tree-sitter error: {}", e);
-            return Vec::new();
-        }
+    let Some(query) = BPFTRACE_PARSER.function_calls.as_ref() else {
+        return Vec::new();
     };
 
     let cmp = |a: &str, b: &str| b == a;
-    find_name_in_query_matches(text, &source_file, &query, macro_name, cmp)
+    find_name_in_query_matches(text, &source_file, query, macro_name, cmp)
 }
 
 pub fn find_macro_references<'t>(name_node: &Node<'t>, text: &str) -> Option<Vec<Node<'t>>> {
@@ -1219,7 +1189,6 @@ pub fn chain_str_to_tokens(names_chain: &str) -> Vec<&str> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use tree_sitter::{Parser, Tree};
 
     #[test]
     fn test_chain_str_to_tokens() {
@@ -1249,12 +1218,7 @@ mod tests {
     }
 
     fn setup_syntax_tree(source_code: &str) -> Tree {
-        let mut parser = Parser::new();
-        parser
-            .set_language(&tree_sitter_bpftrace::LANGUAGE.into())
-            .expect("Error loading bpftrace grammar");
-        let tree = parser.parse(source_code, None).unwrap();
-        tree
+        parse(source_code).unwrap()
     }
 
     #[test]
