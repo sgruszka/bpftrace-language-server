@@ -1445,6 +1445,7 @@ begin {
         }
     }
 
+    #[cfg(all(test, feature = "live_system_tests"))]
     #[test]
     fn test_probes_completion_for_vfs_functions() {
         let text = "kfunc:vmlinux:vfs_";
@@ -1591,6 +1592,7 @@ begin {
         check_completion_resutls(result, fields);
     }
 
+    #[cfg(all(test, feature = "live_system_tests"))]
     #[test]
     fn test_modules_completion_for_short_tracepoint() {
         let text = r#"t:"#;
@@ -1635,6 +1637,7 @@ fentry:vmlinux:vfs_writev,
         check_completion_resutls(result, fields);
     }
 
+    #[cfg(all(test, feature = "live_system_tests"))]
     #[test]
     fn test_modules_completion_for_short_clk() {
         let text = r#"t:clk:"#;
