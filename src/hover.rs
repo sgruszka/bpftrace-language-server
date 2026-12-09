@@ -45,7 +45,7 @@ fn encode_hover_for_builtin(node: &Node, text: &str) -> Option<JsonValue> {
     hover_from_completion_items(&items, func)
 }
 
-fn encode_hover_for_macro_definition(node: &Node, text: &str, file_name: &str) -> JsonValue {
+fn encode_hover_for_macro(node: &Node, text: &str, file_name: &str) -> JsonValue {
     let Some((detail, documentation)) = docs::get_details_and_docs_for_macro(node, text, file_name)
     else {
         return object! { "result": JsonValue::Null };
@@ -80,7 +80,7 @@ fn encode_hover_for_identifier(node: &Node, text: &str, file_name: &str) -> Json
             }
         })
     {
-        return encode_hover_for_macro_definition(&macro_def, text, file_name);
+        return encode_hover_for_macro(&macro_def, text, file_name);
     }
 
     encode_hover_for_builtin(node, text).unwrap_or(empty_data)
@@ -326,7 +326,7 @@ fn encode_hover_for_action_block(
     data
 }
 
-fn encode_hover_for_macro(
+fn encode_hover_for_macro_definition(
     node: &Node,
     text: &str,
     file_name: &str,
@@ -334,7 +334,7 @@ fn encode_hover_for_macro(
     char_nr: usize,
 ) -> JsonValue {
     if parser::is_location_macro_name(node, line_nr, char_nr).is_some() {
-        return encode_hover_for_macro_definition(node, text, file_name);
+        return encode_hover_for_macro(node, text, file_name);
     }
 
     let mut data = object! { "result": JsonValue::Null };
@@ -399,7 +399,7 @@ pub fn encode_hover(content: JsonValue) -> JsonValue {
     } else if loc == SyntaxLocation::Action || loc == SyntaxLocation::Predicate {
         data = encode_hover_for_action_block(&node, text, file_name, line_nr, char_nr)
     } else if loc == SyntaxLocation::MacroDefinition {
-        data = encode_hover_for_macro(&node, text, file_name, line_nr, char_nr);
+        data = encode_hover_for_macro_definition(&node, text, file_name, line_nr, char_nr);
     } else if loc == SyntaxLocation::ConfigBlock
         && let Some(variable) = parser::is_location_identifier(&node, line_nr, char_nr)
     {
@@ -490,7 +490,7 @@ begin {
     }
 
     #[test]
-    fn test_hover_for_macro_call() {
+    fn test_hover_for_macro() {
         let text = r#"
 macro foo(@x) {
   print(@x);
