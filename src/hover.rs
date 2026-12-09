@@ -65,9 +65,11 @@ fn encode_hover_for_identifier(node: &Node, text: &str, file_name: &str) -> Json
         return empty_data;
     };
 
-    let is_call = parser::is_callee_identifer(node);
-    if !is_call && parser::is_bare_builtin(name) {
-        return encode_hover_for_builtin(node, text).unwrap_or(empty_data);
+    // bpftrace reserves bare builtin names like `pid` and `arg0`, even when
+    // a local macro shares the name.
+    let builtin_precedence = !parser::is_callee_identifer(node) && parser::is_bare_builtin(name);
+    if builtin_precedence && let Some(hover) = encode_hover_for_builtin(node, text) {
+        return hover;
     }
 
     if let Some(macro_def) = parser::find_source_file_macros(node, text)
