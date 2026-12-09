@@ -64,7 +64,8 @@ fn encode_hover_for_macro_definition(node: &Node, text: &str, file_name: &str) -
     }
 }
 
-fn encode_hover_for_call(node: &Node, text: &str, file_name: &str) -> JsonValue {
+fn encode_hover_for_identifier(node: &Node, text: &str, file_name: &str) -> JsonValue {
+    // TODO: identifier can also be a #define name.
     let Ok(name) = node.utf8_text(text.as_bytes()) else {
         return object! { "result": JsonValue::Null };
     };
@@ -295,14 +296,14 @@ fn encode_hover_for_action_block(
         // TODO
         data = encode_hover_for_syntax(&type_node, text);
     } else if let Some(record) = parser::is_location_record_field(node, line_nr, char_nr) {
-        // TOOD
+        // TODO
         data = encode_hover_for_syntax(&record, text);
     } else if let Some((var_kind, var_node)) =
         parser::is_location_variable(text, node, line_nr, char_nr)
     {
         data = encode_hover_for_variable(&var_node, text, file_name, line_nr, char_nr, var_kind);
     } else if let Some(func) = parser::is_location_function_call(text, node, line_nr, char_nr) {
-        data = encode_hover_for_call(&func, text, file_name);
+        data = encode_hover_for_identifier(&func, text, file_name);
     } else if let Some(args) = parser::is_location_args_keyword(node, line_nr, char_nr)
         .and_then(|node| node.utf8_text(text.as_bytes()).ok())
     {
@@ -311,12 +312,8 @@ fn encode_hover_for_action_block(
         .and_then(|node| node.utf8_text(text.as_bytes()).ok())
     {
         data = encode_hover_for_field_expression(node, text, vec![retval]);
-    } else if let Some(hover) = parser::is_location_identifier(node, line_nr, char_nr)
-        .map(|ident| encode_hover_for_function(&ident, text))
-        .filter(|hover| !hover["result"].is_null())
-    {
-        // TODO: identifier can also be a #define name.
-        data = hover;
+    } else if let Some(ident) = parser::is_location_identifier(node, line_nr, char_nr) {
+        data = encode_hover_for_identifier(&ident, text, file_name);
     } else if let Some((field_expr, last_field)) =
         parser::is_location_field_expression(node, line_nr, char_nr)
     {
@@ -354,13 +351,10 @@ fn encode_hover_for_macro(
     {
         data = encode_hover_for_variable(&var_node, text, file_name, line_nr, char_nr, var_kind);
     } else if let Some(func) = parser::is_location_function_call(text, node, line_nr, char_nr) {
-        data = encode_hover_for_call(&func, text, file_name);
-    } else if let Some(hover) = parser::is_location_identifier(node, line_nr, char_nr)
-        .map(|ident| encode_hover_for_function(&ident, text))
-        .filter(|hover| !hover["result"].is_null())
-    {
+        data = encode_hover_for_identifier(&func, text, file_name);
+    } else if let Some(ident) = parser::is_location_identifier(node, line_nr, char_nr) {
         // TODO: identifier can also be a #define name.
-        data = hover;
+        data = encode_hover_for_identifier(&ident, text, file_name);
     }
     data
 }
@@ -604,6 +598,21 @@ macro bar(@y) {
         assert!(hover.contains(r".bt:2"));
         assert!(hover.contains(r"macro foo(@x)"));
         assert!(!hover.contains(r"print(@x)"));
+    }
+
+    #[test]
+    fn test_hover_for_bare_macro_in_macro_body() {
+        let text = r#"
+macro foo() { 1 }
+macro bar() {
+  foo + 1
+}
+"#;
+        let result = encode_hover(document_content_setup(text, 3, 3));
+
+        let hover = result["result"]["contents"].as_str().unwrap();
+        assert!(hover.contains("foo - bpftrace macro"));
+        assert!(hover.contains("macro foo()"));
     }
 
     #[test]
