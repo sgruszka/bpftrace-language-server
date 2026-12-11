@@ -908,18 +908,20 @@ pub fn find_macro_overload<'t>(
     overloads: &MacroOverloads<'t>,
     function: &Node,
 ) -> Option<Node<'t>> {
-    let call = function.parent()?;
-    let arguments = call.child_by_field_name("arguments")?;
-    if arguments.has_error() || arguments.is_missing() {
-        return None;
-    }
+    let arguments = if is_callee_identifer(function) {
+        let args = function.parent()?.child_by_field_name("arguments")?;
+        if args.has_error() || args.is_missing() {
+            return None;
+        }
 
-    let mut cursor = arguments.walk();
-    let arguments = arguments
-        .named_children(&mut cursor)
-        .filter(|argument| !argument.is_extra())
-        .map(arg_to_kind)
-        .collect::<Option<Vec<_>>>()?;
+        let mut cursor = args.walk();
+        args.named_children(&mut cursor)
+            .filter(|arg| !arg.is_extra())
+            .map(arg_to_kind)
+            .collect::<Option<Vec<_>>>()?
+    } else {
+        Vec::new()
+    };
 
     overloads
         .definitions

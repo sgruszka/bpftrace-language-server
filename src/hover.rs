@@ -536,6 +536,21 @@ begin {
     }
 
     #[test]
+    fn test_hover_for_bare_macro_overload() {
+        let text = r#"
+macro foo(x) { x }
+macro foo() { 1 }
+
+begin {
+  print(foo);
+}
+"#;
+        let result = encode_hover(document_content_setup(text, 5, 8));
+
+        assert!(result["result"]["contents"].as_str().unwrap().contains("macro foo()"));
+    }
+
+    #[test]
     fn test_hover_for_single_macro_with_mismatched_argument() {
         let text = r#"
 macro foo(@x) {
