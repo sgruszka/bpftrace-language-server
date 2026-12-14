@@ -431,6 +431,12 @@ fn encode_definition(content: JsonValue) -> JsonValue {
         }
     }
 
+    if let Some((scratch_var, _)) =
+        parser::is_location_scratch_variable(text, &main_node, line_nr, char_nr, false)
+    {
+        def_node = Some(scratch_var);
+    }
+
     if let Some(def) = def_node {
         let start = to_utf16_position(text, def.start_position());
         let end = to_utf16_position(text, def.end_position());
@@ -541,6 +547,10 @@ fn encode_references(content: JsonValue) -> JsonValue {
         get_document_state!(text_doc, line_nr, char_nr, encode_no_references(), REFER);
 
     if let Some(ref_nodes) = get_references_for_map_variable(text, &main_node, line_nr, char_nr) {
+        encode_references_for_nodes(uri, text, ref_nodes)
+    } else if let Some((_, ref_nodes)) =
+        parser::is_location_scratch_variable(text, &main_node, line_nr, char_nr, true)
+    {
         encode_references_for_nodes(uri, text, ref_nodes)
     } else if let Some(ref_nodes) =
         get_references_for_macro(text, loc, &main_node, line_nr, char_nr)
@@ -1748,6 +1758,93 @@ begin {
         let result = encode_definition(document_content_setup(text, 3, 10));
 
         assert!(result["result"].is_null());
+    }
+
+    #[test]
+    fn test_goto_scratch_variable_after_nested_assignment() {
+        let text = r#"
+begin {
+  let $value = 1;
+  if (pid) {
+    $value = 2;
+    print($value);
+  }
+}
+"#;
+        let result = encode_definition(document_content_setup(text, 5, 10));
+
+        assert_eq!(result["result"]["range"]["start"]["line"], 2);
+        assert_eq!(result["result"]["range"]["start"]["character"], 6);
+    }
+
+    #[test]
+    fn test_goto_scratch_macro_parameter() {
+        let text = r#"
+macro increment($value) {
+  $value++;
+}
+"#;
+        let result = encode_definition(document_content_setup(text, 2, 2));
+
+        assert_eq!(result["result"]["range"]["start"]["line"], 1);
+        assert_eq!(result["result"]["range"]["start"]["character"], 16);
+    }
+
+    #[test]
+    fn test_goto_scratch_loop_variable() {
+        let text = r#"
+begin {
+  for ($i : 1..10) {
+    print($i);
+  }
+}
+"#;
+        let result = encode_definition(document_content_setup(text, 3, 10));
+
+        assert_eq!(result["result"]["range"]["start"]["line"], 2);
+        assert_eq!(result["result"]["range"]["start"]["character"], 7);
+    }
+
+    #[test]
+    fn test_reference_scratch_variable_in_local_block() {
+        let text = r#"
+begin {
+  if (pid) {
+    $value = 1;
+    print($value);
+  } else {
+    $value = 2;
+    print($value);
+  }
+}
+end {
+  $value = 3;
+  print($value);
+}
+"#;
+        let result = encode_references(document_content_setup(text, 4, 10));
+
+        assert_eq!(result["result"].len(), 2);
+        assert_eq!(result["result"][0]["range"]["start"]["line"], 3);
+        assert_eq!(result["result"][1]["range"]["start"]["line"], 4);
+    }
+
+    #[test]
+    fn test_reference_scratch_macro_parameter() {
+        let text = r#"
+macro increment($value) {
+  $value++;
+}
+begin {
+  $value = 1;
+  increment($value);
+}
+"#;
+        let result = encode_references(document_content_setup(text, 1, 16));
+
+        assert_eq!(result["result"].len(), 2);
+        assert_eq!(result["result"][0]["range"]["start"]["line"], 1);
+        assert_eq!(result["result"][1]["range"]["start"]["line"], 2);
     }
 
     #[test]

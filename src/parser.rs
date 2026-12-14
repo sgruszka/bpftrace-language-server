@@ -14,6 +14,7 @@ struct BpftraceParser {
     syntax_location: Option<Query>,
     function_calls: Option<Query>,
     map_variables: Option<Query>,
+    scratch_variables: Option<Query>,
     error_location: Option<Query>,
     errors: Option<Query>,
     map_assignments: Option<Query>,
@@ -51,6 +52,7 @@ static BPFTRACE_PARSER: LazyLock<BpftraceParser> = LazyLock::new(|| {
         ),
         function_calls: compile("(call_expression function: (identifier) @func_identifier)"),
         map_variables: compile("(map_variable) @map_variable"),
+        scratch_variables: compile("(scratch_variable) @scratch_variable"),
         error_location: compile("(ERROR) @ERROR"),
         errors: compile("[(ERROR) @ERROR (MISSING) @MISSING]"),
         map_assignments: compile("(assignment_statement left: (map_variable) @map.lhs)"),
@@ -358,6 +360,89 @@ pub fn is_location_map_variable<'t>(
     };
 
     Some((found, refs))
+}
+
+fn scratch_variable_scope_range(var: Node, scope: &Node) -> Option<Range<usize>> {
+    let parent = var.parent()?;
+    match parent.kind() {
+        "macro_parameters" => Some(scope.child_by_field_name("body")?.byte_range()),
+        "for_statement" => {
+            let mut cursor = parent.walk();
+            let declaration = parent.named_children(&mut cursor).find(|child| !child.is_extra());
+            if declaration == Some(var) {
+                Some(parent.child_by_field_name("body")?.byte_range())
+            } else {
+                None
+            }
+        }
+        "assignment_statement"
+            if parent.child_by_field_name("left") == Some(var)
+                && parent.child_by_field_name("operator")?.kind() == "=" =>
+        {
+            Some(parent.end_byte()..parent.parent()?.end_byte())
+        }
+        "declaration_statement" if parent.child_by_field_name("name") == Some(var) => {
+            Some(parent.end_byte()..parent.parent()?.end_byte())
+        }
+        _ => None,
+    }
+}
+
+pub fn is_location_scratch_variable<'t>(
+    text: &str,
+    main_node: &Node<'t>,
+    line_nr: usize,
+    char_nr: usize,
+    with_refs: bool,
+) -> Option<(Node<'t>, Vec<Node<'t>>)> {
+    if !matches!(main_node.kind(), "action" | "macro_definition" | "predicate") {
+        return None;
+    }
+
+    let found = position_to_node(main_node, line_nr, char_nr)?;
+    if found.kind() != "scratch_variable" || found.is_missing() {
+        return None;
+    }
+
+    let name = found.utf8_text(text.as_bytes()).ok()?;
+    let query = BPFTRACE_PARSER.scratch_variables.as_ref()?;
+    let found_vars =
+        find_name_in_query_matches(text, main_node, query, name, |left, right| left == right);
+
+    // variable definition node + scope
+    let mut bindings: Vec<(Node<'t>, Range<usize>)> = Vec::new();
+
+    // occurence node + definition node
+    let mut occurrence_iter = found_vars.into_iter().filter_map(|var| {
+        let start = var.start_byte();
+        bindings.retain(|(_, scope)| start < scope.end);
+
+        // writes to an already visible var, keep the original binding
+        let def = if let Some((def, _)) =
+            bindings.iter().rev().find(|(_, scope)| scope.contains(&start))
+        {
+            *def
+        } else {
+            let range = scratch_variable_scope_range(var, main_node)?;
+            bindings.push((var, range));
+            var
+        };
+        Some((var, def))
+    });
+
+    if !with_refs {
+        let (_, def) = occurrence_iter.find(|(var, _)| *var == found)?;
+        return Some((def, Vec::new()));
+    }
+
+    let occurrence_vec: Vec<_> = occurrence_iter.collect();
+    let (_, def) = *occurrence_vec.iter().find(|(var, _)| *var == found)?;
+    let refs = occurrence_vec
+        .into_iter()
+        .filter_map(|(var, binding)| (binding == def).then_some(var))
+        .collect();
+
+    Some((def, refs))
 }
 
 pub fn is_location_macro_body<'t>(
