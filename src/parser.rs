@@ -327,13 +327,17 @@ pub fn map_variable_name(source: &str) -> Option<&str> {
     source.get(..end)
 }
 
+fn is_in_macro(node: &Node) -> bool {
+    std::iter::successors(node.parent(), Node::parent)
+        .any(|parent| parent.kind() == "macro_definition")
+}
+
 pub fn is_location_map_variable<'t>(
     text: &str,
-    main_node: &'t Node,
+    main_node: &Node<'t>,
     line_nr: usize,
     char_nr: usize,
-    with_refs: bool,
-) -> Option<(Node<'t>, Vec<Node<'t>>)> {
+) -> Option<Node<'t>> {
     let found = position_to_node(main_node, line_nr, char_nr)?;
     if found.kind() != "map_variable" {
         return None;
@@ -342,27 +346,58 @@ pub fn is_location_map_variable<'t>(
     let full_name = found.utf8_text(text.as_bytes()).ok()?;
     let name = map_variable_name(full_name)?;
     let start = found.start_position();
+
+    // Restrict navigation to the map name. The node can also contain
+    // whitespace, comments, and an index that spans multiple lines.
     if line_nr != start.row || !(start.column..start.column + name.len()).contains(&char_nr) {
         return None;
     }
 
-    let query = BPFTRACE_PARSER.map_variables.as_ref()?;
-
     log_dbg!(PARSE, "Location for map_variable {name} full_name {full_name}");
 
-    let refs = if with_refs {
-        if let Some(source_file) = node_to_source_file(*main_node) {
-            let cmp =
-                |map_full_name: &str, name: &str| map_variable_name(map_full_name) == Some(name);
-            find_name_in_query_matches(text, &source_file, query, name, cmp)
-        } else {
-            Vec::new()
-        }
-    } else {
-        Vec::new()
+    Some(found)
+}
+
+pub fn find_map_variable_definition<'t>(
+    text: &str,
+    main_node: &Node<'t>,
+    var: &Node,
+) -> Option<Node<'t>> {
+    let name = map_variable_name(var.utf8_text(text.as_bytes()).ok()?)?;
+    let matches_var = |node: &Node| {
+        node.utf8_text(text.as_bytes()).ok().and_then(map_variable_name) == Some(name)
     };
 
-    Some((found, refs))
+    if main_node.kind() == "macro_definition" {
+        let params = main_node.child_by_field_name("parameters")?;
+        let mut cursor = params.walk();
+        params.named_children(&mut cursor).find(matches_var)
+    } else {
+        find_all_map_variable_assignments(text, main_node)
+            .into_iter()
+            .find(|node| matches_var(node) && !is_in_macro(node))
+    }
+}
+
+pub fn find_map_variable_references<'t>(
+    text: &str,
+    main_node: &Node<'t>,
+    var: &Node,
+) -> Option<Vec<Node<'t>>> {
+    let name = map_variable_name(var.utf8_text(text.as_bytes()).ok()?)?;
+    let query = BPFTRACE_PARSER.map_variables.as_ref()?;
+    let scope = if main_node.kind() == "macro_definition" {
+        *main_node
+    } else {
+        node_to_source_file(*main_node)?
+    };
+
+    let cmp = |map_full_name: &str, name: &str| map_variable_name(map_full_name) == Some(name);
+    let mut refs = find_name_in_query_matches(text, &scope, query, name, cmp);
+    if scope.kind() == "source_file" {
+        refs.retain(|node| !is_in_macro(node));
+    }
+    Some(refs)
 }
 
 fn scratch_variable_scope_range(var: Node, scope: &Node) -> Option<Range<usize>> {

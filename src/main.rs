@@ -407,28 +407,8 @@ fn encode_definition(content: JsonValue) -> JsonValue {
         }
     }
 
-    if let Some((map_var, _refs)) =
-        parser::is_location_map_variable(text, &main_node, line_nr, char_nr, false)
-    {
-        let full_name = map_var.utf8_text(text.as_bytes()).unwrap_or_default();
-        let Some(name) = parser::map_variable_name(full_name) else {
-            return encode_no_definition();
-        };
-        log_dbg!(DEFIN, "Definition for map_variable: {}", name);
-
-        let assignments = parser::find_all_map_variable_assignments(text, &main_node);
-        log_vdbg!(DEFIN, "All map varibles assignments {:?}", assignments);
-
-        for map_node in assignments {
-            let Ok(map_var_full_name) = map_node.utf8_text(text.as_bytes()) else {
-                continue;
-            };
-
-            if parser::map_variable_name(map_var_full_name) == Some(name) {
-                def_node = Some(map_node);
-                break;
-            }
-        }
+    if let Some(var) = parser::is_location_map_variable(text, &main_node, line_nr, char_nr) {
+        def_node = parser::find_map_variable_definition(text, &main_node, &var);
     }
 
     if let Some((scratch_var, _)) =
@@ -502,18 +482,6 @@ fn encode_references_for_nodes<'t>(
     data
 }
 
-fn get_references_for_map_variable<'t>(
-    text: &str,
-    main_node: &'t tree_sitter::Node,
-    line_nr: usize,
-    char_nr: usize,
-) -> Option<Vec<tree_sitter::Node<'t>>> {
-    let (_map_var, map_var_refs) =
-        parser::is_location_map_variable(text, main_node, line_nr, char_nr, true)?;
-
-    Some(map_var_refs)
-}
-
 fn get_references_for_macro<'t>(
     text: &str,
     loc: parser::SyntaxLocation,
@@ -546,7 +514,9 @@ fn encode_references(content: JsonValue) -> JsonValue {
     let (text, loc, main_node, _line_str) =
         get_document_state!(text_doc, line_nr, char_nr, encode_no_references(), REFER);
 
-    if let Some(ref_nodes) = get_references_for_map_variable(text, &main_node, line_nr, char_nr) {
+    if let Some(var) = parser::is_location_map_variable(text, &main_node, line_nr, char_nr)
+        && let Some(ref_nodes) = parser::find_map_variable_references(text, &main_node, &var)
+    {
         encode_references_for_nodes(uri, text, ref_nodes)
     } else if let Some((_, ref_nodes)) =
         parser::is_location_scratch_variable(text, &main_node, line_nr, char_nr, true)
@@ -1932,6 +1902,28 @@ begin {
         let start = &result["result"]["range"]["start"];
         assert_eq!(start["line"], 2);
         assert_eq!(start["character"], 2);
+    }
+
+    #[test]
+    fn test_reference_file_scope_map_with_same_named_macro_parameter() {
+        let text = r#"
+macro bump(@hits) {
+  @hits[0] += 1;
+}
+
+begin {
+  @hits[0] = 10;
+  bump(@hits);
+  print(@hits[0]);
+}
+"#;
+        let result = encode_references(document_content_setup(text, 8, 9));
+        let refs = &result["result"];
+
+        assert_eq!(refs.len(), 3);
+        assert_eq!(refs[0]["range"]["start"]["line"], 6);
+        assert_eq!(refs[1]["range"]["start"]["line"], 7);
+        assert_eq!(refs[2]["range"]["start"]["line"], 8);
     }
 
     #[test]
