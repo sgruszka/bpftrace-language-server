@@ -713,11 +713,20 @@ fn encode_completion_for_user_probes(
     None
 }
 
-pub fn add_empty_line_keywords(items: &mut JsonValue) {
+pub fn add_empty_line_keywords(items: &mut JsonValue, version: (u16, u16)) {
     // TODO "config" is only allowed in preamble
-    let keywords = ["config", "import", "macro", "let"];
+    let keywords = [
+        ("config", (0, 20)),
+        ("import", (0, 25)),
+        ("macro", (0, 24)),
+        ("let", (0, 24)), // Top-level map declarations.
+    ];
 
-    for kw in keywords {
+    for (kw, min_version) in keywords {
+        if version < min_version {
+            continue;
+        }
+
         let item = object! {
             "label": kw.to_owned(),
             "kind": CompletionItemKind::Keyword,
@@ -816,8 +825,9 @@ fn encode_completion_for_new_line(line_str: &str) -> JsonValue {
         add_map_declarations(&mut items);
     // Do not complete after space or some special symbol/number, only for single word
     } else if line.is_empty() || line.chars().all(|c| c.is_alphabetic()) {
-        bpftrace_probe_providers(&mut items, bpftrace_major_minor_version());
-        add_empty_line_keywords(&mut items);
+        let version = bpftrace_major_minor_version();
+        bpftrace_probe_providers(&mut items, version);
+        add_empty_line_keywords(&mut items, version);
 
         if bpftrace_has_property(BpftraceProperty::CaseInsensitive) {
             add_small_case_builtins(&mut items);
