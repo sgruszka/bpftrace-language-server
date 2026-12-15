@@ -411,10 +411,10 @@ fn encode_definition(content: JsonValue) -> JsonValue {
         def_node = parser::find_map_variable_definition(text, &main_node, &var);
     }
 
-    if let Some((scratch_var, _)) =
-        parser::is_location_scratch_variable(text, &main_node, line_nr, char_nr, false)
+    if let Some(var) = parser::is_location_scratch_variable(&main_node, line_nr, char_nr)
+        && let Some(def) = parser::find_scratch_variable_definition(text, &main_node, &var)
     {
-        def_node = Some(scratch_var);
+        def_node = Some(def);
     }
 
     if let Some(def) = def_node {
@@ -518,8 +518,8 @@ fn encode_references(content: JsonValue) -> JsonValue {
         && let Some(ref_nodes) = parser::find_map_variable_references(text, &main_node, &var)
     {
         encode_references_for_nodes(uri, text, ref_nodes)
-    } else if let Some((_, ref_nodes)) =
-        parser::is_location_scratch_variable(text, &main_node, line_nr, char_nr, true)
+    } else if let Some(var) = parser::is_location_scratch_variable(&main_node, line_nr, char_nr)
+        && let Some(ref_nodes) = parser::find_scratch_variable_references(text, &main_node, &var)
     {
         encode_references_for_nodes(uri, text, ref_nodes)
     } else if let Some(ref_nodes) =

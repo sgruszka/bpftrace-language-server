@@ -427,35 +427,35 @@ fn scratch_variable_scope_range(var: Node, scope: &Node) -> Option<Range<usize>>
 }
 
 pub fn is_location_scratch_variable<'t>(
-    text: &str,
     main_node: &Node<'t>,
     line_nr: usize,
     char_nr: usize,
-    with_refs: bool,
-) -> Option<(Node<'t>, Vec<Node<'t>>)> {
+) -> Option<Node<'t>> {
     if !matches!(main_node.kind(), "action" | "macro_definition" | "predicate") {
         return None;
     }
 
     let found = position_to_node(main_node, line_nr, char_nr)?;
-    if found.kind() != "scratch_variable" || found.is_missing() {
-        return None;
-    }
+    (found.kind() == "scratch_variable" && !found.is_missing()).then_some(found)
+}
 
-    let name = found.utf8_text(text.as_bytes()).ok()?;
+fn scratch_variable_occurrences<'t>(
+    text: &str,
+    main_node: &Node<'t>,
+    var: &Node,
+) -> Option<impl Iterator<Item = (Node<'t>, Node<'t>)>> {
+    let name = var.utf8_text(text.as_bytes()).ok()?;
     let query = BPFTRACE_PARSER.scratch_variables.as_ref()?;
-    let found_vars =
+    let vars =
         find_name_in_query_matches(text, main_node, query, name, |left, right| left == right);
 
-    // variable definition node + scope
     let mut bindings: Vec<(Node<'t>, Range<usize>)> = Vec::new();
 
-    // occurence node + definition node
-    let mut occurrence_iter = found_vars.into_iter().filter_map(|var| {
+    Some(vars.into_iter().filter_map(move |var| {
         let start = var.start_byte();
         bindings.retain(|(_, scope)| start < scope.end);
 
-        // writes to an already visible var, keep the original binding
+        // Writes to an already visible variable keep the original binding.
         let def = if let Some((def, _)) =
             bindings.iter().rev().find(|(_, scope)| scope.contains(&start))
         {
@@ -466,21 +466,31 @@ pub fn is_location_scratch_variable<'t>(
             var
         };
         Some((var, def))
-    });
+    }))
+}
 
-    if !with_refs {
-        let (_, def) = occurrence_iter.find(|(var, _)| *var == found)?;
-        return Some((def, Vec::new()));
-    }
+pub fn find_scratch_variable_definition<'t>(
+    text: &str,
+    main_node: &Node<'t>,
+    var: &Node,
+) -> Option<Node<'t>> {
+    scratch_variable_occurrences(text, main_node, var)?
+        .find_map(|(occurrence, def)| (occurrence == *var).then_some(def))
+}
 
-    let occurrence_vec: Vec<_> = occurrence_iter.collect();
-    let (_, def) = *occurrence_vec.iter().find(|(var, _)| *var == found)?;
-    let refs = occurrence_vec
-        .into_iter()
-        .filter_map(|(var, binding)| (binding == def).then_some(var))
-        .collect();
-
-    Some((def, refs))
+pub fn find_scratch_variable_references<'t>(
+    text: &str,
+    main_node: &Node<'t>,
+    var: &Node,
+) -> Option<Vec<Node<'t>>> {
+    let occurrences: Vec<_> = scratch_variable_occurrences(text, main_node, var)?.collect();
+    let (_, def) = *occurrences.iter().find(|(occurrence, _)| *occurrence == *var)?;
+    Some(
+        occurrences
+            .into_iter()
+            .filter_map(|(occurrence, binding)| (binding == def).then_some(occurrence))
+            .collect(),
+    )
 }
 
 pub fn is_location_macro_body<'t>(
