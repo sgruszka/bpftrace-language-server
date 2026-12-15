@@ -55,7 +55,10 @@ static BPFTRACE_PARSER: LazyLock<BpftraceParser> = LazyLock::new(|| {
         scratch_variables: compile("(scratch_variable) @scratch_variable"),
         error_location: compile("(ERROR) @ERROR"),
         errors: compile("[(ERROR) @ERROR (MISSING) @MISSING]"),
-        map_assignments: compile("(assignment_statement left: (map_variable) @map.lhs)"),
+        map_assignments: compile(
+            "[(assignment_statement left: (map_variable) @definition)
+              (map_declaration (map_variable) @definition)]",
+        ),
     }
 });
 

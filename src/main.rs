@@ -1873,6 +1873,23 @@ fexit:rt2x00lib:rt2x00lib_config {
     }
 
     #[test]
+    fn test_goto_map_declaration() {
+        let text = r#"
+let @hits = hash(1024);
+
+begin {
+  print(@hits);
+}
+"#;
+        let result = encode_definition(document_content_setup(text, 4, 9));
+
+        let range = &result["result"]["range"];
+        assert_eq!(range["start"]["line"], 1);
+        assert_eq!(range["start"]["character"], 4);
+        assert_eq!(range["end"]["character"], 9);
+    }
+
+    #[test]
     fn test_goto_map_variable_with_space_before_index() {
         let text = r#"
 begin {
