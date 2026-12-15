@@ -191,13 +191,27 @@ fn encode_completion_for_args_or_retval(probes: Probes, fields: &str) -> Option<
     encode_completion_for_field_expression(probes, fields_vec)
 }
 
-fn add_block_keywords(items: &mut JsonValue) {
+fn add_block_keywords(items: &mut JsonValue, version: (u16, u16)) {
     let keywords = [
-        "break", "continue", "else", "for", "if", "let", "offsetof", "return", "sizeof", "unroll",
-        "while",
+        ("break", None),
+        ("continue", None),
+        ("else", None),
+        ("for", Some((0, 21))),
+        ("if", None),
+        ("import", Some((0, 25))),
+        ("let", Some((0, 22))),
+        ("offsetof", None),
+        ("return", None),
+        ("sizeof", None),
+        ("unroll", None),
+        ("while", None),
     ];
 
-    for kw in keywords {
+    for (kw, min_version) in keywords {
+        if min_version.is_some_and(|minimum| version < minimum) {
+            continue;
+        }
+
         let item = object! {
             "label": kw.to_owned(),
             "kind": CompletionItemKind::Keyword,
@@ -404,8 +418,9 @@ fn add_completion_items_for_block(
         if let Some(probes) = probes_opt {
             add_args_and_retval_keywords(&probes, items);
         }
-        bpftrace_stdlib_helpers(items, bpftrace_major_minor_version());
-        add_block_keywords(items);
+        let version = bpftrace_major_minor_version();
+        bpftrace_stdlib_helpers(items, version);
+        add_block_keywords(items, version);
         add_source_file_macros(node, text, file_name, items);
         add_source_file_defines(node, text, items);
     }
