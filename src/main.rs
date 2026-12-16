@@ -390,20 +390,15 @@ fn encode_definition(content: JsonValue) -> JsonValue {
 
     let mut def_node = None;
 
-    if let Some(func_call) = parser::is_location_function_call(text, &main_node, line_nr, char_nr) {
-        let call_name = func_call.utf8_text(text.as_bytes()).unwrap_or_default();
-        log_dbg!(DEFIN, "Definition for function call: {}", call_name);
+    if let Some(macro_node) = parser::is_location_macro_use(text, &main_node, line_nr, char_nr) {
+        let macro_name = macro_node.utf8_text(text.as_bytes()).unwrap_or_default();
+        log_dbg!(DEFIN, "Definition for macro use: {}", macro_name);
 
         let all_macros = parser::find_source_file_macros(&main_node, text);
         log_vdbg!(DEFIN, "All macros definitions: {:?}", all_macros);
 
-        if let Some(entry) = all_macros.into_iter().find(|entry| entry.name() == call_name) {
-            def_node = match entry {
-                parser::MacroEntry::Single(definition) => Some(definition.node),
-                parser::MacroEntry::Overloaded(overloads) => {
-                    parser::find_macro_overload(&overloads, &func_call)
-                }
-            };
+        if let Some(entry) = all_macros.into_iter().find(|entry| entry.name() == macro_name) {
+            def_node = parser::find_macro_use_definition(&entry, &macro_node);
         }
     }
 
@@ -494,7 +489,7 @@ fn get_references_for_macro<'t>(
     } else {
         None
     }
-    .or_else(|| parser::is_location_function_call(text, main_node, line_nr, char_nr))?;
+    .or_else(|| parser::is_location_macro_use(text, main_node, line_nr, char_nr))?;
 
     let macro_name = name_node.utf8_text(text.as_bytes()).ok()?;
     log_dbg!(REFER, "References for macro: {}", macro_name);
@@ -1569,6 +1564,35 @@ macro print2(x, y) {
     }
 
     #[test]
+    fn test_goto_bare_macro_overload() {
+        let text = r#"
+macro foo(x) { x }
+macro foo() { 1 }
+
+begin {
+  print(foo);
+}
+"#;
+        let result = encode_definition(document_content_setup(text, 5, 8));
+
+        assert_eq!(result["result"]["range"]["start"]["line"], 2);
+    }
+
+    #[test]
+    fn test_goto_bare_macro_without_zero_argument_definition() {
+        let text = r#"
+macro foo(x) { x }
+
+begin {
+  print(foo);
+}
+"#;
+        let result = encode_definition(document_content_setup(text, 4, 8));
+
+        assert!(result["result"].is_null());
+    }
+
+    #[test]
     fn test_goto_single_macro_with_mismatched_argument() {
         let text = r#"
 macro foo(@x) {
@@ -1980,6 +2004,61 @@ macro boo(x, y) {
         let end = &result["result"][3]["range"]["end"];
         assert_eq!(end["line"], 8);
         assert_eq!(end["character"], 5);
+    }
+
+    #[test]
+    fn test_reference_bare_macro_overload() {
+        let text = r#"
+macro foo(x) { x }
+macro foo() { 1 }
+
+begin {
+  print(foo);
+  print(foo());
+  print(foo(2));
+}
+"#;
+        let result = encode_references(document_content_setup(text, 5, 8));
+        let refs = &result["result"];
+
+        assert_eq!(refs.len(), 2);
+        assert_eq!(refs[0]["range"]["start"]["line"], 5);
+        assert_eq!(refs[1]["range"]["start"]["line"], 6);
+    }
+
+    #[test]
+    fn test_reference_macro_excludes_shadowing_parameter() {
+        let text = r#"
+macro foo() { 1 }
+macro identity(foo) { foo }
+
+begin {
+  print(foo);
+}
+"#;
+        let result = encode_references(document_content_setup(text, 1, 7));
+        let refs = &result["result"];
+
+        assert_eq!(refs.len(), 1);
+        assert_eq!(refs[0]["range"]["start"]["line"], 5);
+    }
+
+    #[test]
+    fn test_reference_macro_excludes_bare_type_operand() {
+        let text = r#"
+typedef int foo;
+macro foo() { 1 }
+
+begin {
+  print(sizeof(foo));
+  print(foo());
+}
+"#;
+        let result = encode_references(document_content_setup(text, 2, 7));
+        let refs = &result["result"];
+
+        assert_eq!(refs.len(), 1);
+        assert_eq!(refs[0]["range"]["start"]["line"], 6);
     }
 
     #[test]

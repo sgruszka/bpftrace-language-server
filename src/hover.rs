@@ -309,7 +309,7 @@ fn encode_hover_for_action_block(
         data = encode_hover_for_variable(node, &var_node, text, file_name, VariableKind::Map);
     } else if let Some(var_node) = parser::is_location_scratch_variable(node, line_nr, char_nr) {
         data = encode_hover_for_variable(node, &var_node, text, file_name, VariableKind::Scratch);
-    } else if let Some(func) = parser::is_location_function_call(text, node, line_nr, char_nr) {
+    } else if let Some(func) = parser::is_location_call(text, node, line_nr, char_nr) {
         data = encode_hover_for_identifier(&func, text, file_name);
     } else if let Some(args) = parser::is_location_args_keyword(node, line_nr, char_nr)
         .and_then(|node| node.utf8_text(text.as_bytes()).ok())
@@ -357,7 +357,7 @@ fn encode_hover_for_macro_definition(
         data = encode_hover_for_variable(node, &var_node, text, file_name, VariableKind::Map);
     } else if let Some(var_node) = parser::is_location_scratch_variable(node, line_nr, char_nr) {
         data = encode_hover_for_variable(node, &var_node, text, file_name, VariableKind::Scratch);
-    } else if let Some(func) = parser::is_location_function_call(text, node, line_nr, char_nr) {
+    } else if let Some(func) = parser::is_location_call(text, node, line_nr, char_nr) {
         data = encode_hover_for_identifier(&func, text, file_name);
     } else if let Some(ident) = parser::is_location_identifier(node, line_nr, char_nr) {
         // TODO: identifier can also be a #define name.

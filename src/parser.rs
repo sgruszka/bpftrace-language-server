@@ -13,6 +13,7 @@ struct BpftraceParser {
     parser: Mutex<Parser>,
     syntax_location: Option<Query>,
     function_calls: Option<Query>,
+    identifiers: Option<Query>,
     map_variables: Option<Query>,
     scratch_variables: Option<Query>,
     error_location: Option<Query>,
@@ -51,6 +52,7 @@ static BPFTRACE_PARSER: LazyLock<BpftraceParser> = LazyLock::new(|| {
             "#,
         ),
         function_calls: compile("(call_expression function: (identifier) @func_identifier)"),
+        identifiers: compile("(identifier) @identifier"),
         map_variables: compile("(map_variable) @map_variable"),
         scratch_variables: compile("(scratch_variable) @scratch_variable"),
         error_location: compile("(ERROR) @ERROR"),
@@ -220,7 +222,7 @@ fn location_within_query_match<'t>(
     None
 }
 
-pub fn is_location_function_call<'t>(
+pub fn is_location_call<'t>(
     text: &str,
     main_node: &'t Node,
     line_nr: usize,
@@ -318,6 +320,78 @@ pub fn is_location_record_field<'t>(
     let mut cursor = record.walk();
     let field = record.named_children(&mut cursor).find(|child| !child.is_extra());
     (field == Some(node)).then_some(record)
+}
+
+fn is_bare_macro_use(ident: &Node, text: &str) -> bool {
+    let Ok(name) = ident.utf8_text(text.as_bytes()) else {
+        return false;
+    };
+    if ident.is_missing() || is_callee_identifer(ident) || is_bare_builtin(name) {
+        return false;
+    }
+
+    let Some(parent) = ident.parent() else {
+        return false;
+    };
+    if matches!(
+        parent.kind(),
+        "macro_definition"
+            | "macro_parameters"
+            | "sizeof_expression"
+            | "typeof_expression"
+            | "offsetof_expression"
+            | "union_type"
+    ) || ["field", "namespace", "name"]
+        .into_iter()
+        .any(|field| parent.child_by_field_name(field) == Some(*ident))
+    {
+        return false;
+    }
+
+    // A bare operand to typeinfo can name a type.
+    if parent.kind() == "arguments"
+        && let Some(call) = parent.parent()
+        && call.child_by_field_name("namespace").is_none()
+        && let Some(func) = call.child_by_field_name("function")
+        && func.utf8_text(text.as_bytes()).ok() == Some("typeinfo")
+    {
+        return false;
+    }
+
+    let Some(scope) = std::iter::successors(Some(parent), Node::parent).find(|node| {
+        matches!(node.kind(), "action" | "predicate" | "macro_definition" | "map_declaration")
+    }) else {
+        return false;
+    };
+    let pos = ident.start_position();
+    if is_location_type(&scope, pos.row, pos.column).is_some()
+        || is_location_record_field(&scope, pos.row, pos.column).is_some()
+    {
+        return false;
+    }
+
+    scope.kind() != "macro_definition"
+        || !macro_parameters_collect(&scope, MacroArgumentKind::Expression)
+            .iter()
+            .any(|param| param.utf8_text(text.as_bytes()).ok() == Some(name))
+}
+
+pub fn is_location_macro_use<'t>(
+    text: &str,
+    main_node: &'t Node,
+    line_nr: usize,
+    char_nr: usize,
+) -> Option<Node<'t>> {
+    is_location_call(text, main_node, line_nr, char_nr).or_else(|| {
+        let node = position_to_node(main_node, line_nr, char_nr)?;
+        let ident = if node.kind() == "identifier" {
+            node
+        } else {
+            // Some identifiers contain a keyword token, such as helper or kfunc.
+            node.parent().filter(|parent| parent.kind() == "identifier")?
+        };
+        is_bare_macro_use(&ident, text).then_some(ident)
+    })
 }
 
 pub fn map_variable_name(source: &str) -> Option<&str> {
@@ -1094,6 +1168,18 @@ pub fn find_macro_overload<'t>(
         .map(|definition| definition.node)
 }
 
+pub fn find_macro_use_definition<'t>(entry: &MacroEntry<'t>, usage: &Node) -> Option<Node<'t>> {
+    match entry {
+        MacroEntry::Single(def)
+            if is_callee_identifer(usage) || def.parameters.as_deref() == Some(&[]) =>
+        {
+            Some(def.node)
+        }
+        MacroEntry::Single(_) => None,
+        MacroEntry::Overloaded(overloads) => find_macro_overload(overloads, usage),
+    }
+}
+
 pub fn find_source_file_macros<'t>(this_node: &Node<'t>, text: &str) -> Vec<MacroEntry<'t>> {
     let mut macros: Vec<MacroEntry<'t>> = Vec::new();
 
@@ -1210,11 +1296,10 @@ pub fn find_source_file_func_calls<'t>(
 pub fn find_macro_references<'t>(name_node: &Node<'t>, text: &str) -> Option<Vec<Node<'t>>> {
     let name = name_node.utf8_text(text.as_bytes()).ok()?;
     let macros = find_source_file_macros(name_node, text);
-    let references = find_source_file_func_calls(name_node, text, name);
 
-    let Some(MacroEntry::Overloaded(overloads)) = macros.iter().find(|entry| entry.name() == name)
-    else {
-        return Some(references);
+    let Some(entry) = macros.iter().find(|entry| entry.name() == name) else {
+        return is_callee_identifer(name_node)
+            .then(|| find_source_file_func_calls(name_node, text, name));
     };
 
     let parent = name_node.parent()?;
@@ -1223,15 +1308,24 @@ pub fn find_macro_references<'t>(name_node: &Node<'t>, text: &str) -> Option<Vec
     {
         parent
     } else {
-        find_macro_overload(overloads, name_node)?
+        find_macro_use_definition(entry, name_node)?
     };
 
-    Some(
-        references
-            .into_iter()
-            .filter(|function| find_macro_overload(overloads, function) == Some(definition))
-            .collect(),
-    )
+    let mut refs = find_source_file_func_calls(name_node, text, name);
+    refs.retain(|func| find_macro_use_definition(entry, func) == Some(definition));
+    if macro_parameter_kinds(&definition).as_deref() == Some(&[])
+        && let Some(source) = node_to_source_file(*name_node)
+        && let Some(query) = BPFTRACE_PARSER.identifiers.as_ref()
+    {
+        let bare_uses =
+            find_name_in_query_matches(text, &source, query, name, None, |left, right| {
+                left == right
+            });
+        refs.extend(bare_uses.into_iter().filter(|ident| is_bare_macro_use(ident, text)));
+        refs.sort_by_key(Node::start_byte);
+    }
+
+    Some(refs)
 }
 
 pub fn find_probes_vec_for_error(error_node: &Node, text: &str) -> Vec<String> {
@@ -1540,7 +1634,7 @@ kfunc:vmlinux:posix_timer_fn {
         assert_eq!(probes.len(), 1);
         assert_eq!(probes[0], "kfunc:vmlinux:posix_timer_fn");
 
-        let func_call = is_location_function_call(text, &action, 4, 8).unwrap();
+        let func_call = is_location_call(text, &action, 4, 8).unwrap();
         assert_eq!(func_call.kind(), "identifier");
         assert_eq!(func_call.utf8_text(text.as_bytes()).unwrap(), "printf");
     }
