@@ -2097,12 +2097,12 @@ macro uuu(@map, ident, $x) {
     #[test]
     fn test_reference_macro_excludes_bare_type_operand() {
         let text = r#"
-typedef int foo;
-macro foo() { 1 }
+#include <stdint.h>
+macro uint32_t() { 1 }
 
 begin {
-  print(sizeof(foo));
-  print(foo());
+  print(sizeof(uint32_t));
+  print(uint32_t());
 }
 "#;
         let result = encode_references(document_content_setup(text, 2, 7));
