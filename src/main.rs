@@ -518,8 +518,15 @@ fn encode_references(content: JsonValue) -> JsonValue {
         get_document_state!(text_doc, line_nr, char_nr, encode_no_references(), REFER);
 
     if let Some(var) = parser::is_location_map_variable(text, &main_node, line_nr, char_nr)
-        && let Some(ref_nodes) = parser::find_map_variable_references(text, &main_node, &var)
+        && let Some(mut ref_nodes) = parser::find_map_variable_references(text, &main_node, &var)
     {
+        if !include_declaration {
+            ref_nodes.retain(|node| {
+                !node.parent().is_some_and(|parent| {
+                    matches!(parent.kind(), "map_declaration" | "macro_parameters")
+                })
+            });
+        }
         encode_references_for_nodes(uri, text, ref_nodes)
     } else if let Some(var) = parser::is_location_scratch_variable(&main_node, line_nr, char_nr)
         && let Some(ref_nodes) = parser::find_scratch_variable_references(text, &main_node, &var)
