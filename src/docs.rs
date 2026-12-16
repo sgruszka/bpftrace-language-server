@@ -23,11 +23,14 @@ pub fn get_details_and_docs_for_variable(
     file_name: &str,
 ) -> Option<(String, String)> {
     let kind = match node.kind() {
-        "map_variable" => "map",
-        "scratch_variable" => "scratch",
+        "map_variable" => "map variable",
+        "scratch_variable" => "scratch variable",
+        "identifier" if node.parent().is_some_and(|parent| parent.kind() == "macro_parameters") => {
+            "macro expression parameter"
+        }
         _ => return None,
     };
-    let detail = format!("{var_name} - {kind} variable");
+    let detail = format!("{var_name} - {kind}");
     let location = format!("Definition at {file_name}:{}", node.start_position().row + 1);
     let documentation = parser::node_to_variable_definition(node, text)
         .map(|definition| format!("{location}\n```\n{definition}\n```"))

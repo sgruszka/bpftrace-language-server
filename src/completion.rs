@@ -263,7 +263,7 @@ fn add_block_variables(
     }
 }
 
-fn add_macro_input_variables(vars: &[Node], text: &str, file_name: &str, items: &mut JsonValue) {
+fn add_macro_parameters(vars: &[Node], text: &str, file_name: &str, items: &mut JsonValue) {
     log_dbg!(COMPL, "Completion: macro parameters {vars:?}");
 
     for var_node in vars {
@@ -447,15 +447,15 @@ fn add_completion_items_for_block(
     probes_opt: Option<Probes>,
     items: &mut JsonValue,
 ) {
+    let macro_def = node.parent().filter(|parent| parent.kind() == "macro_definition");
     if let Some((var_type, var_node)) = parser::is_location_variable(text, node, line_nr, char_nr) {
-        let macro_def = node.parent().filter(|parent| parent.kind() == "macro_definition");
         let params = if let Some(macro_def) = macro_def.as_ref() {
             let kind = match var_type {
                 parser::VariableKind::Map => parser::MacroArgumentKind::Map,
                 parser::VariableKind::Scratch => parser::MacroArgumentKind::Scratch,
             };
             let params = parser::macro_parameters_collect(macro_def, kind);
-            add_macro_input_variables(&params, text, file_name, items);
+            add_macro_parameters(&params, text, file_name, items);
             params
         } else {
             Vec::new()
@@ -471,6 +471,15 @@ fn add_completion_items_for_block(
         add_block_keywords(items, version);
         add_source_file_macros(node, text, file_name, items);
         add_source_file_defines(node, text, items);
+
+        if let Some(macro_def) = macro_def.as_ref()
+            && !parser::is_location_identifier(node, line_nr, char_nr)
+                .is_some_and(|ident| parser::is_callee_identifer(&ident))
+        {
+            let params =
+                parser::macro_parameters_collect(macro_def, parser::MacroArgumentKind::Expression);
+            add_macro_parameters(&params, text, file_name, items);
+        }
     }
 }
 
@@ -1464,6 +1473,48 @@ begin {
         assert_eq!(param["label"], "@hits");
         assert!(param["documentation"].as_str().unwrap().contains(".bt:2"));
         assert!(maps.next().is_none());
+    }
+
+    #[test]
+    fn test_completion_for_same_named_macro_and_expression_parameter() {
+        let text = r#"
+macro value() { 1 }
+
+macro show(value) {
+  print(value);
+}
+"#;
+        let result = encode_completion(document_content_setup(text, 4, 9));
+        let items = &result["result"]["items"];
+        let values: Vec<_> = items.members().filter(|item| item["label"] == "value").collect();
+        assert_eq!(values.len(), 2);
+
+        let param =
+            values.iter().find(|item| item["kind"] == CompletionItemKind::Variable as u8).unwrap();
+        assert!(param["detail"].as_str().unwrap().contains("macro expression parameter"));
+        assert!(param["documentation"].as_str().unwrap().contains(".bt:4"));
+
+        let func =
+            values.iter().find(|item| item["kind"] == CompletionItemKind::Function as u8).unwrap();
+        assert!(func["documentation"].as_str().unwrap().contains("macro value()"));
+    }
+
+    #[test]
+    fn test_completion_for_explicit_call_with_same_named_macro_parameter() {
+        let text = r#"
+macro value() { 1 }
+
+macro add(value) {
+  value() + value
+}
+"#;
+        let result = encode_completion(document_content_setup(text, 4, 3));
+        let items = &result["result"]["items"];
+        let mut values = items.members().filter(|item| item["label"] == "value");
+        let func = values.next().unwrap();
+
+        assert!(func["detail"].as_str().unwrap().contains("bpftrace macro"));
+        assert!(values.next().is_none());
     }
 
     #[test]
