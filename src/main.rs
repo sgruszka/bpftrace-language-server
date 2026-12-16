@@ -489,6 +489,7 @@ fn get_references_for_macro<'t>(
     main_node: &'t tree_sitter::Node,
     line_nr: usize,
     char_nr: usize,
+    incl_decl: bool,
 ) -> Option<Vec<tree_sitter::Node<'t>>> {
     let name_node = if loc == parser::SyntaxLocation::MacroDefinition {
         parser::is_location_macro_name(main_node, line_nr, char_nr)
@@ -500,7 +501,7 @@ fn get_references_for_macro<'t>(
     let macro_name = name_node.utf8_text(text.as_bytes()).ok()?;
     log_dbg!(REFER, "References for macro: {}", macro_name);
 
-    parser::find_macro_references(&name_node, text)
+    parser::find_macro_references(&name_node, text, incl_decl)
 }
 
 fn encode_references(content: JsonValue) -> JsonValue {
@@ -534,7 +535,7 @@ fn encode_references(content: JsonValue) -> JsonValue {
     {
         encode_references_for_nodes(uri, text, ref_nodes)
     } else if let Some(ref_nodes) =
-        get_references_for_macro(text, loc, &main_node, line_nr, char_nr)
+        get_references_for_macro(text, loc, &main_node, line_nr, char_nr, incl_decl)
     {
         encode_references_for_nodes(uri, text, ref_nodes)
     } else {
@@ -1765,7 +1766,9 @@ begin {
   print(@outer[key()]);
 }
 "#;
-        let result = encode_references(document_content_setup(text, 7, 16));
+        let mut content = document_content_setup(text, 7, 16);
+        content["params"]["context"] = object! { "includeDeclaration": false };
+        let result = encode_references(content);
 
         assert_eq!(result["result"].len(), 1);
         assert_eq!(result["result"][0]["range"]["start"]["line"], 7);
@@ -2015,9 +2018,10 @@ macro boo(x, y) {
   foo(x / y);
 }
 "#;
-        let json_content = document_content_setup(text, 1, 7);
+        let mut content = document_content_setup(text, 1, 7);
+        content["params"]["context"] = object! { "includeDeclaration": false };
 
-        let result = encode_references(json_content);
+        let result = encode_references(content);
         assert_eq!(result["result"].len(), 4);
 
         let start = &result["result"][0]["range"]["start"];
@@ -2052,9 +2056,10 @@ begin {
         let result = encode_references(document_content_setup(text, 5, 8));
         let refs = &result["result"];
 
-        assert_eq!(refs.len(), 2);
-        assert_eq!(refs[0]["range"]["start"]["line"], 5);
-        assert_eq!(refs[1]["range"]["start"]["line"], 6);
+        assert_eq!(refs.len(), 3);
+        assert_eq!(refs[0]["range"]["start"]["line"], 2);
+        assert_eq!(refs[1]["range"]["start"]["line"], 5);
+        assert_eq!(refs[2]["range"]["start"]["line"], 6);
     }
 
     #[test]
@@ -2067,7 +2072,9 @@ begin {
   print(foo);
 }
 "#;
-        let result = encode_references(document_content_setup(text, 1, 7));
+        let mut content = document_content_setup(text, 1, 7);
+        content["params"]["context"] = object! { "includeDeclaration": false };
+        let result = encode_references(content);
         let refs = &result["result"];
 
         assert_eq!(refs.len(), 1);
@@ -2105,7 +2112,9 @@ begin {
   print(uint32_t());
 }
 "#;
-        let result = encode_references(document_content_setup(text, 2, 7));
+        let mut content = document_content_setup(text, 2, 7);
+        content["params"]["context"] = object! { "includeDeclaration": false };
+        let result = encode_references(content);
         let refs = &result["result"];
 
         assert_eq!(refs.len(), 1);
@@ -2124,7 +2133,9 @@ begin {
   foo(1);
 }
 "#;
-        let result = encode_references(document_content_setup(text, 1, 7));
+        let mut content = document_content_setup(text, 1, 7);
+        content["params"]["context"] = object! { "includeDeclaration": false };
+        let result = encode_references(content);
 
         assert_eq!(result["result"].len(), 2);
         assert_eq!(result["result"][0]["range"]["start"]["line"], 6);
@@ -2153,7 +2164,9 @@ begin {
   foo($value, 1);
 }
 "#;
-        let result = encode_references(document_content_setup(text, 5, 7));
+        let mut content = document_content_setup(text, 5, 7);
+        content["params"]["context"] = object! { "includeDeclaration": false };
+        let result = encode_references(content);
 
         assert_eq!(result["result"].len(), 1);
         assert_eq!(result["result"][0]["range"]["start"]["line"], 15);
@@ -2177,11 +2190,17 @@ begin {
   foo(($other));
 }
 "#;
-        let result = encode_references(document_content_setup(text, 11, 3));
+        let mut content = document_content_setup(text, 11, 3);
+        content["params"]["context"] = object! { "includeDeclaration": true };
+        let result = encode_references(content);
+        let refs = &result["result"];
 
-        assert_eq!(result["result"].len(), 2);
-        assert_eq!(result["result"][0]["range"]["start"]["line"], 11);
-        assert_eq!(result["result"][1]["range"]["start"]["line"], 12);
+        assert_eq!(refs.len(), 3);
+        assert_eq!(refs[0]["range"]["start"]["line"], 5);
+        assert_eq!(refs[0]["range"]["start"]["character"], 6);
+        assert_eq!(refs[0]["range"]["end"]["character"], 9);
+        assert_eq!(refs[1]["range"]["start"]["line"], 11);
+        assert_eq!(refs[2]["range"]["start"]["line"], 12);
     }
 
     #[test]
@@ -2201,7 +2220,9 @@ begin {
   foo(1, 2, 3);
 }
 "#;
-        let result = encode_references(document_content_setup(text, 1, 7));
+        let mut content = document_content_setup(text, 1, 7);
+        content["params"]["context"] = object! { "includeDeclaration": false };
+        let result = encode_references(content);
 
         assert_eq!(result["result"].len(), 1);
         assert_eq!(result["result"][0]["range"]["start"]["line"], 10);

@@ -1393,7 +1393,11 @@ pub fn find_source_file_func_calls<'t>(
     find_name_in_query_matches(text, &source_file, query, macro_name, None, cmp)
 }
 
-pub fn find_macro_references<'t>(name_node: &Node<'t>, text: &str) -> Option<Vec<Node<'t>>> {
+pub fn find_macro_references<'t>(
+    name_node: &Node<'t>,
+    text: &str,
+    include_declaration: bool,
+) -> Option<Vec<Node<'t>>> {
     let name = name_node.utf8_text(text.as_bytes()).ok()?;
     let macros = find_source_file_macros(name_node, text);
 
@@ -1424,6 +1428,10 @@ pub fn find_macro_references<'t>(name_node: &Node<'t>, text: &str) -> Option<Vec
         let version = bpftrace_major_minor_version();
         refs.extend(bare_uses.into_iter().filter(|ident| is_bare_macro_use(ident, text, version)));
         refs.sort_by_key(Node::start_byte);
+    }
+
+    if include_declaration && let Some(name) = definition.child_by_field_name("name") {
+        refs.insert(0, name);
     }
 
     Some(refs)
