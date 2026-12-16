@@ -8,7 +8,7 @@ use crate::r#gen::completion::{
     bpftrace_config_variables, bpftrace_probe_providers, bpftrace_stdlib_helpers,
 };
 use crate::log_mod::{self, HOVER};
-use crate::parser::{self, SyntaxLocation};
+use crate::parser::{self, SyntaxLocation, VariableKind};
 use crate::probes::{
     Probes, expand_probes, is_rawtracepoint_probe, is_tracepoint_probe, is_uprobe, kprobe_to_kfunc,
     probe_sim_btf, probe_use_btf, provider_doc_name,
@@ -120,34 +120,39 @@ fn encode_hover_for_probe_provider(node: &Node, text: &str) -> JsonValue {
 }
 
 fn encode_hover_for_variable(
+    main_node: &Node,
     var_node: &Node,
     text: &str,
     file_name: &str,
-    line_nr: usize,
-    char_nr: usize,
-    var_kind: parser::VariableKind,
+    var_kind: VariableKind,
 ) -> JsonValue {
     let empty_data = object! { "result": JsonValue::Null };
-    let Ok(name) = var_node.utf8_text(text.as_bytes()) else {
+    let Ok(var_text) = var_node.utf8_text(text.as_bytes()) else {
         return empty_data;
     };
-    let var_name = name.split('[').next().unwrap_or_default().trim();
-    let variables = parser::find_variables(var_node, text, line_nr, char_nr, var_kind);
-    let Some((_, var_node)) = variables
-        .into_iter()
-        .find(|(label, _)| label.split('[').next().unwrap_or_default().trim() == var_name)
-    else {
+    let (var_name, def) = match var_kind {
+        VariableKind::Map => {
+            let Some(var_name) = parser::map_variable_name(var_text) else {
+                return empty_data;
+            };
+            (var_name, parser::find_map_variable_definition(text, main_node, var_node))
+        }
+        VariableKind::Scratch => {
+            (var_text, parser::find_scratch_variable_definition(text, main_node, var_node))
+        }
+    };
+    let Some(def) = def else {
         return empty_data;
     };
     let Some((detail, documentation)) =
-        docs::get_details_and_docs_for_variable(var_name, &var_node, text, file_name)
+        docs::get_details_and_docs_for_variable(var_name, &def, text, file_name)
     else {
         return empty_data;
     };
-    let contents = format!("{detail}\n{documentation}");
+
     object! {
         "result": {
-            "contents": contents,
+            "contents": format!("{detail}\n{documentation}"),
         },
     }
 }
@@ -300,10 +305,10 @@ fn encode_hover_for_action_block(
     } else if let Some(record) = parser::is_location_record_field(node, line_nr, char_nr) {
         // TODO
         data = encode_hover_for_syntax(&record, text);
-    } else if let Some((var_kind, var_node)) =
-        parser::is_location_variable(text, node, line_nr, char_nr)
-    {
-        data = encode_hover_for_variable(&var_node, text, file_name, line_nr, char_nr, var_kind);
+    } else if let Some(var_node) = parser::is_location_map_variable(text, node, line_nr, char_nr) {
+        data = encode_hover_for_variable(node, &var_node, text, file_name, VariableKind::Map);
+    } else if let Some(var_node) = parser::is_location_scratch_variable(node, line_nr, char_nr) {
+        data = encode_hover_for_variable(node, &var_node, text, file_name, VariableKind::Scratch);
     } else if let Some(func) = parser::is_location_function_call(text, node, line_nr, char_nr) {
         data = encode_hover_for_identifier(&func, text, file_name);
     } else if let Some(args) = parser::is_location_args_keyword(node, line_nr, char_nr)
@@ -348,10 +353,10 @@ fn encode_hover_for_macro_definition(
     } else if let Some(record) = parser::is_location_record_field(node, line_nr, char_nr) {
         // TOOD
         data = encode_hover_for_syntax(&record, text);
-    } else if let Some((var_kind, var_node)) =
-        parser::is_location_variable(text, node, line_nr, char_nr)
-    {
-        data = encode_hover_for_variable(&var_node, text, file_name, line_nr, char_nr, var_kind);
+    } else if let Some(var_node) = parser::is_location_map_variable(text, node, line_nr, char_nr) {
+        data = encode_hover_for_variable(node, &var_node, text, file_name, VariableKind::Map);
+    } else if let Some(var_node) = parser::is_location_scratch_variable(node, line_nr, char_nr) {
+        data = encode_hover_for_variable(node, &var_node, text, file_name, VariableKind::Scratch);
     } else if let Some(func) = parser::is_location_function_call(text, node, line_nr, char_nr) {
         data = encode_hover_for_identifier(&func, text, file_name);
     } else if let Some(ident) = parser::is_location_identifier(node, line_nr, char_nr) {
@@ -402,6 +407,10 @@ pub fn encode_hover(content: JsonValue) -> JsonValue {
         data = encode_hover_for_action_block(&node, text, file_name, line_nr, char_nr)
     } else if loc == SyntaxLocation::MacroDefinition {
         data = encode_hover_for_macro_definition(&node, text, file_name, line_nr, char_nr);
+    } else if loc == SyntaxLocation::MapDeclaration
+        && let Some(var_node) = parser::is_location_map_variable(text, &node, line_nr, char_nr)
+    {
+        data = encode_hover_for_variable(&node, &var_node, text, file_name, VariableKind::Map);
     } else if loc == SyntaxLocation::ConfigBlock
         && let Some(variable) = parser::is_location_identifier(&node, line_nr, char_nr)
     {
@@ -475,6 +484,85 @@ begin {
         assert!(hover.contains(r"Definition at completion_test"));
         assert!(hover.contains(r".bt:3"));
         assert!(hover.contains(r"@values[1] = 7"));
+    }
+
+    #[test]
+    fn test_hover_for_file_scope_map_with_same_named_macro_parameter() {
+        let text = r#"
+macro bump(@hits) {
+  @hits[0] += 1;
+}
+
+begin {
+  @hits[0] = 10;
+  bump(@hits);
+  print(@hits[0]);
+}
+"#;
+        let result = encode_hover(document_content_setup(text, 8, 9));
+        let hover = result["result"]["contents"].as_str().unwrap();
+
+        assert!(hover.contains("@hits[0] = 10"));
+    }
+
+    #[test]
+    fn test_hover_for_map_macro_parameter() {
+        let text = r#"
+macro first(@values) {
+  @values[0]
+}
+"#;
+        let result = encode_hover(document_content_setup(text, 2, 3));
+        let hover = result["result"]["contents"].as_str().unwrap();
+
+        assert!(hover.contains("@values - map variable"));
+        assert!(hover.contains(".bt:2"));
+    }
+
+    #[test]
+    fn test_hover_on_map_declaration() {
+        let text = r#"
+let @hits = hash(1024);
+
+begin {
+  print(@hits);
+}
+"#;
+        let result = encode_hover(document_content_setup(text, 1, 5));
+        let hover = result["result"]["contents"].as_str().unwrap();
+
+        assert!(hover.contains("let @hits = hash(1024);"));
+    }
+
+    #[test]
+    fn test_hover_for_scratch_macro_parameter() {
+        let text = r#"
+macro increment($value) {
+  $value++;
+}
+"#;
+        let result = encode_hover(document_content_setup(text, 2, 3));
+        let hover = result["result"]["contents"].as_str().unwrap();
+
+        assert!(hover.contains("$value - scratch variable"));
+        assert!(hover.contains(".bt:2"));
+    }
+
+    #[test]
+    fn test_hover_for_scratch_variable_after_nested_assignment() {
+        let text = r#"
+begin {
+  let $value = 1;
+  if (pid) {
+    $value = 2;
+    print($value);
+  }
+}
+"#;
+        let result = encode_hover(document_content_setup(text, 5, 10));
+        let hover = result["result"]["contents"].as_str().unwrap();
+
+        assert!(hover.contains("let $value = 1"));
     }
 
     #[test]
