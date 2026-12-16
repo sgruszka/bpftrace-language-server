@@ -391,18 +391,22 @@ pub fn is_location_macro_expression_parameter<'t>(
 pub fn find_macro_expression_parameter_references<'t>(
     text: &str,
     macro_node: &Node<'t>,
-    param: &Node,
+    param: &Node<'t>,
+    include_declaration: bool,
 ) -> Option<Vec<Node<'t>>> {
     let body = macro_node.child_by_field_name("body")?;
     let query = BPFTRACE_PARSER.identifiers.as_ref()?;
     let name = param.utf8_text(text.as_bytes()).ok()?;
-    if is_bare_builtin(name) {
-        return Some(Vec::new());
+    let mut refs = Vec::new();
+    if include_declaration {
+        refs.push(*param);
     }
-
-    let refs =
-        find_name_in_query_matches(text, &body, query, name, None, |left, right| left == right);
-    Some(refs.into_iter().filter(is_expression_parameter_identifier).collect())
+    if !is_bare_builtin(name) {
+        let uses =
+            find_name_in_query_matches(text, &body, query, name, None, |left, right| left == right);
+        refs.extend(uses.into_iter().filter(is_expression_parameter_identifier));
+    }
+    Some(refs)
 }
 
 fn is_bare_macro_use(ident: &Node, text: &str, version: (u16, u16)) -> bool {
@@ -535,6 +539,7 @@ pub fn find_map_variable_references<'t>(
     text: &str,
     main_node: &Node<'t>,
     var: &Node,
+    include_declaration: bool,
 ) -> Option<Vec<Node<'t>>> {
     let name = map_variable_name(var.utf8_text(text.as_bytes()).ok()?)?;
     let query = BPFTRACE_PARSER.map_variables.as_ref()?;
@@ -548,6 +553,13 @@ pub fn find_map_variable_references<'t>(
     let mut refs = find_name_in_query_matches(text, &scope, query, name, None, cmp);
     if scope.kind() == "source_file" {
         refs.retain(|node| !is_in_macro(node));
+    }
+    if !include_declaration {
+        refs.retain(|node| {
+            !node.parent().is_some_and(|parent| {
+                matches!(parent.kind(), "map_declaration" | "macro_parameters")
+            })
+        });
     }
     Some(refs)
 }

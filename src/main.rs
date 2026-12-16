@@ -504,8 +504,8 @@ fn get_references_for_macro<'t>(
 }
 
 fn encode_references(content: JsonValue) -> JsonValue {
-    let include_declaration =
-        content["params"]["context"]["includeDeclaration"].as_bool().unwrap_or(true);
+    let incl_decl = content["params"]["context"]["includeDeclaration"].as_bool().unwrap_or(true);
+
     let (uri, line_nr, char_nr) = unpack_text_document_info(content);
 
     let Some(text_doc) = DOCUMENTS_STATE.get(&uri) else {
@@ -518,30 +518,21 @@ fn encode_references(content: JsonValue) -> JsonValue {
         get_document_state!(text_doc, line_nr, char_nr, encode_no_references(), REFER);
 
     if let Some(var) = parser::is_location_map_variable(text, &main_node, line_nr, char_nr)
-        && let Some(mut ref_nodes) = parser::find_map_variable_references(text, &main_node, &var)
+        && let Some(ref_nodes) =
+            parser::find_map_variable_references(text, &main_node, &var, incl_decl)
     {
-        if !include_declaration {
-            ref_nodes.retain(|node| {
-                !node.parent().is_some_and(|parent| {
-                    matches!(parent.kind(), "map_declaration" | "macro_parameters")
-                })
-            });
-        }
         encode_references_for_nodes(uri, text, ref_nodes)
     } else if let Some(var) = parser::is_location_scratch_variable(&main_node, line_nr, char_nr)
         && let Some(ref_nodes) =
-            parser::find_scratch_variable_references(text, &main_node, &var, include_declaration)
+            parser::find_scratch_variable_references(text, &main_node, &var, incl_decl)
     {
         encode_references_for_nodes(uri, text, ref_nodes)
     } else if let Some(param) =
         parser::is_location_macro_expression_parameter(text, &main_node, line_nr, char_nr)
-        && let Some(mut refs) =
-            parser::find_macro_expression_parameter_references(text, &main_node, &param)
+        && let Some(ref_nodes) =
+            parser::find_macro_expression_parameter_references(text, &main_node, &param, incl_decl)
     {
-        if include_declaration {
-            refs.insert(0, param);
-        }
-        encode_references_for_nodes(uri, text, refs)
+        encode_references_for_nodes(uri, text, ref_nodes)
     } else if let Some(ref_nodes) =
         get_references_for_macro(text, loc, &main_node, line_nr, char_nr)
     {
