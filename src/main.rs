@@ -390,7 +390,13 @@ fn encode_definition(content: JsonValue) -> JsonValue {
 
     let mut def_node = None;
 
-    if let Some(macro_node) = parser::is_location_macro_use(text, &main_node, line_nr, char_nr) {
+    if let Some(param) =
+        parser::is_location_macro_expression_parameter(text, &main_node, line_nr, char_nr)
+    {
+        def_node = Some(param);
+    } else if let Some(macro_node) =
+        parser::is_location_macro_use(text, &main_node, line_nr, char_nr)
+    {
         let macro_name = macro_node.utf8_text(text.as_bytes()).unwrap_or_default();
         log_dbg!(DEFIN, "Definition for macro use: {}", macro_name);
 
@@ -498,6 +504,8 @@ fn get_references_for_macro<'t>(
 }
 
 fn encode_references(content: JsonValue) -> JsonValue {
+    let include_declaration =
+        content["params"]["context"]["includeDeclaration"].as_bool().unwrap_or(true);
     let (uri, line_nr, char_nr) = unpack_text_document_info(content);
 
     let Some(text_doc) = DOCUMENTS_STATE.get(&uri) else {
@@ -517,6 +525,15 @@ fn encode_references(content: JsonValue) -> JsonValue {
         && let Some(ref_nodes) = parser::find_scratch_variable_references(text, &main_node, &var)
     {
         encode_references_for_nodes(uri, text, ref_nodes)
+    } else if let Some(param) =
+        parser::is_location_macro_expression_parameter(text, &main_node, line_nr, char_nr)
+        && let Some(mut refs) =
+            parser::find_macro_expression_parameter_references(text, &main_node, &param)
+    {
+        if include_declaration {
+            refs.insert(0, param);
+        }
+        encode_references_for_nodes(uri, text, refs)
     } else if let Some(ref_nodes) =
         get_references_for_macro(text, loc, &main_node, line_nr, char_nr)
     {
@@ -1579,6 +1596,21 @@ begin {
     }
 
     #[test]
+    fn test_goto_macro_expression_parameter() {
+        let text = r#"
+macro ident() { 1 }
+macro uuu(@map, ident, $x) {
+  ident
+}
+"#;
+        let result = encode_definition(document_content_setup(text, 3, 3));
+        let start = &result["result"]["range"]["start"];
+
+        assert_eq!(start["line"], 2);
+        assert_eq!(start["character"], 16);
+    }
+
+    #[test]
     fn test_goto_bare_macro_without_zero_argument_definition() {
         let text = r#"
 macro foo(x) { x }
@@ -2041,6 +2073,26 @@ begin {
 
         assert_eq!(refs.len(), 1);
         assert_eq!(refs[0]["range"]["start"]["line"], 5);
+    }
+
+    #[test]
+    fn test_reference_macro_expression_parameter_excludes_explicit_call() {
+        let text = r#"
+macro ident() { 1 }
+macro uuu(@map, ident, $x) {
+  print(ident);
+  print(ident());
+  print(ident + 1);
+}
+"#;
+        let mut content = document_content_setup(text, 3, 9);
+        content["params"]["context"] = object! { "includeDeclaration": false };
+        let result = encode_references(content);
+        let refs = &result["result"];
+
+        assert_eq!(refs.len(), 2);
+        assert_eq!(refs[0]["range"]["start"]["line"], 3);
+        assert_eq!(refs[1]["range"]["start"]["line"], 5);
     }
 
     #[test]

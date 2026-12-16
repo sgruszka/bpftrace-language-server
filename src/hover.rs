@@ -144,10 +144,19 @@ fn encode_hover_for_variable(
     let Some(def) = def else {
         return empty_data;
     };
+    encode_hover_for_variable_definition(var_name, &def, text, file_name)
+}
+
+fn encode_hover_for_variable_definition(
+    var_name: &str,
+    def: &Node,
+    text: &str,
+    file_name: &str,
+) -> JsonValue {
     let Some((detail, documentation)) =
-        docs::get_details_and_docs_for_variable(var_name, &def, text, file_name)
+        docs::get_details_and_docs_for_variable(var_name, def, text, file_name)
     else {
-        return empty_data;
+        return object! { "result": JsonValue::Null };
     };
 
     object! {
@@ -342,6 +351,13 @@ fn encode_hover_for_macro_definition(
 ) -> JsonValue {
     if parser::is_location_macro_name(node, line_nr, char_nr).is_some() {
         return encode_hover_for_macro(node, text, file_name);
+    }
+
+    if let Some(param) =
+        parser::is_location_macro_expression_parameter(text, node, line_nr, char_nr)
+        && let Ok(var_name) = param.utf8_text(text.as_bytes())
+    {
+        return encode_hover_for_variable_definition(var_name, &param, text, file_name);
     }
 
     let mut data = object! { "result": JsonValue::Null };
@@ -563,6 +579,21 @@ begin {
         let hover = result["result"]["contents"].as_str().unwrap();
 
         assert!(hover.contains("let $value = 1"));
+    }
+
+    #[test]
+    fn test_hover_for_macro_expression_parameter() {
+        let text = r#"
+macro ident() { 1 }
+macro uuu(@map, ident, $x) {
+  ident
+}
+"#;
+        let result = encode_hover(document_content_setup(text, 3, 3));
+        let hover = result["result"]["contents"].as_str().unwrap();
+
+        assert!(hover.contains("ident - macro expression parameter"));
+        assert!(hover.contains(".bt:3"));
     }
 
     #[test]

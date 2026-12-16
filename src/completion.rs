@@ -270,12 +270,20 @@ fn add_macro_parameters(vars: &[Node], text: &str, file_name: &str, items: &mut 
         let Ok(name) = var_node.utf8_text(text.as_bytes()) else {
             continue;
         };
+        if var_node.kind() == "identifier" && parser::is_bare_builtin(name) {
+            continue;
+        }
 
         let Some((detail, documentation)) =
             docs::get_details_and_docs_for_variable(name, var_node, text, file_name)
         else {
             continue;
         };
+
+        // A bare name in the macro body resolves to the parameter.
+        if let JsonValue::Array(entries) = items {
+            entries.retain(|item| item["label"] != name);
+        }
 
         let mut item = object! {
             "label": name.to_owned(),
@@ -1487,16 +1495,12 @@ macro show(value) {
         let result = encode_completion(document_content_setup(text, 4, 9));
         let items = &result["result"]["items"];
         let values: Vec<_> = items.members().filter(|item| item["label"] == "value").collect();
-        assert_eq!(values.len(), 2);
+        assert_eq!(values.len(), 1);
 
         let param =
             values.iter().find(|item| item["kind"] == CompletionItemKind::Variable as u8).unwrap();
         assert!(param["detail"].as_str().unwrap().contains("macro expression parameter"));
         assert!(param["documentation"].as_str().unwrap().contains(".bt:4"));
-
-        let func =
-            values.iter().find(|item| item["kind"] == CompletionItemKind::Function as u8).unwrap();
-        assert!(func["documentation"].as_str().unwrap().contains("macro value()"));
     }
 
     #[test]

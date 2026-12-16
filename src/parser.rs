@@ -285,15 +285,22 @@ pub fn is_location_type<'t>(
     type_node
 }
 
+fn identifier_at<'t>(main_node: &Node<'t>, line_nr: usize, char_nr: usize) -> Option<Node<'t>> {
+    let node = position_to_node(main_node, line_nr, char_nr)?;
+    if node.kind() == "identifier" {
+        return Some(node);
+    }
+
+    // Some identifiers contain a keyword token, such as helper or kfunc.
+    node.parent().filter(|parent| parent.kind() == "identifier")
+}
+
 pub fn is_location_identifier<'t>(
     main_node: &Node<'t>,
     line_nr: usize,
     char_nr: usize,
 ) -> Option<Node<'t>> {
-    let node = position_to_node(main_node, line_nr, char_nr)?;
-    if node.kind() != "identifier" {
-        return None;
-    }
+    let node = identifier_at(main_node, line_nr, char_nr)?;
 
     // TODO: handle hover for offsetof_expression
 
@@ -312,15 +319,90 @@ pub fn is_location_record_field<'t>(
     line_nr: usize,
     char_nr: usize,
 ) -> Option<Node<'t>> {
-    let node = position_to_node(main_node, line_nr, char_nr)?;
+    record_field_parent(identifier_at(main_node, line_nr, char_nr)?)
+}
+
+fn record_field_parent(node: Node) -> Option<Node> {
     let record = node.parent()?;
-    if node.kind() != "identifier" || record.kind() != "record" {
+    if record.kind() != "record" {
         return None;
     }
 
     let mut cursor = record.walk();
     let field = record.named_children(&mut cursor).find(|child| !child.is_extra());
     (field == Some(node)).then_some(record)
+}
+
+fn is_expression_parameter_identifier(ident: &Node) -> bool {
+    let Some(parent) = ident.parent() else {
+        return false;
+    };
+    if ident.is_missing()
+        || is_callee_identifer(ident)
+        || matches!(parent.kind(), "macro_definition" | "offsetof_expression" | "union_type")
+        || ["field", "namespace", "name"]
+            .into_iter()
+            .any(|field| parent.child_by_field_name(field) == Some(*ident))
+    {
+        return false;
+    }
+
+    let pos = ident.start_position();
+    record_field_parent(*ident).is_none() && is_location_type(ident, pos.row, pos.column).is_none()
+}
+
+fn find_expression_parameter<'t>(
+    text: &str,
+    macro_node: &Node<'t>,
+    name: &str,
+) -> Option<Node<'t>> {
+    if macro_node.kind() != "macro_definition" {
+        return None;
+    }
+
+    macro_parameters_collect(macro_node, MacroArgumentKind::Expression)
+        .into_iter()
+        .find(|param| param.utf8_text(text.as_bytes()).ok() == Some(name))
+}
+
+pub fn is_location_macro_expression_parameter<'t>(
+    text: &str,
+    main_node: &Node<'t>,
+    line_nr: usize,
+    char_nr: usize,
+) -> Option<Node<'t>> {
+    if main_node.kind() != "macro_definition" {
+        return None;
+    }
+
+    let ident = identifier_at(main_node, line_nr, char_nr)?;
+    if !is_expression_parameter_identifier(&ident) {
+        return None;
+    }
+
+    let name = ident.utf8_text(text.as_bytes()).ok()?;
+    if ident.parent()?.kind() != "macro_parameters" && is_bare_builtin(name) {
+        return None;
+    }
+
+    find_expression_parameter(text, main_node, name)
+}
+
+pub fn find_macro_expression_parameter_references<'t>(
+    text: &str,
+    macro_node: &Node<'t>,
+    param: &Node,
+) -> Option<Vec<Node<'t>>> {
+    let body = macro_node.child_by_field_name("body")?;
+    let query = BPFTRACE_PARSER.identifiers.as_ref()?;
+    let name = param.utf8_text(text.as_bytes()).ok()?;
+    if is_bare_builtin(name) {
+        return Some(Vec::new());
+    }
+
+    let refs =
+        find_name_in_query_matches(text, &body, query, name, None, |left, right| left == right);
+    Some(refs.into_iter().filter(is_expression_parameter_identifier).collect())
 }
 
 fn is_bare_macro_use(ident: &Node, text: &str, version: (u16, u16)) -> bool {
@@ -370,15 +452,12 @@ fn is_bare_macro_use(ident: &Node, text: &str, version: (u16, u16)) -> bool {
     };
     let pos = ident.start_position();
     if is_location_type(&scope, pos.row, pos.column).is_some()
-        || is_location_record_field(&scope, pos.row, pos.column).is_some()
+        || record_field_parent(*ident).is_some()
     {
         return false;
     }
 
-    scope.kind() != "macro_definition"
-        || !macro_parameters_collect(&scope, MacroArgumentKind::Expression)
-            .iter()
-            .any(|param| param.utf8_text(text.as_bytes()).ok() == Some(name))
+    find_expression_parameter(text, &scope, name).is_none()
 }
 
 pub fn is_location_macro_use<'t>(
@@ -388,13 +467,7 @@ pub fn is_location_macro_use<'t>(
     char_nr: usize,
 ) -> Option<Node<'t>> {
     is_location_call(text, main_node, line_nr, char_nr).or_else(|| {
-        let node = position_to_node(main_node, line_nr, char_nr)?;
-        let ident = if node.kind() == "identifier" {
-            node
-        } else {
-            // Some identifiers contain a keyword token, such as helper or kfunc.
-            node.parent().filter(|parent| parent.kind() == "identifier")?
-        };
+        let ident = identifier_at(main_node, line_nr, char_nr)?;
         is_bare_macro_use(&ident, text, bpftrace_major_minor_version()).then_some(ident)
     })
 }
@@ -1103,7 +1176,7 @@ fn macro_parameter_kinds(node: &Node) -> Option<Vec<MacroArgumentKind>> {
         .collect()
 }
 
-pub fn macro_parameters_collect<'t>(node: &'t Node, kind: MacroArgumentKind) -> Vec<Node<'t>> {
+pub fn macro_parameters_collect<'t>(node: &Node<'t>, kind: MacroArgumentKind) -> Vec<Node<'t>> {
     let Some(parameters) = node.child_by_field_name("parameters") else {
         return Vec::new();
     };
