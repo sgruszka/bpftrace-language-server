@@ -2,7 +2,7 @@ use json::{self, JsonValue, object};
 use std::collections::HashMap;
 use std::fs;
 use std::sync::{Arc, OnceLock};
-use tree_sitter::Node;
+use tree_sitter::{Node, Point};
 
 use crate::args;
 use crate::btf_rd::{Btf, BtfResolvedType, BtfVariable};
@@ -227,17 +227,52 @@ fn add_block_variables(
     var_node: &Node,
     text: &str,
     file_name: &str,
-    line_nr: usize,
-    char_nr: usize,
+    pos: Point,
     items: &mut JsonValue,
     var_kind: parser::VariableKind,
+    skip_params: &[Node],
 ) {
-    let variables = parser::find_variables(var_node, text, line_nr, char_nr, var_kind);
+    let variables = parser::find_variables(var_node, text, pos.row, pos.column, var_kind);
     log_dbg!(COMPL, "Completion: found variables {variables:?}");
 
+    let param_names: Vec<_> =
+        skip_params.iter().filter_map(|param| param.utf8_text(text.as_bytes()).ok()).collect();
+
     for (name, node) in variables {
+        let var_name = parser::map_variable_name(&name).unwrap_or(&name);
+        if param_names.contains(&var_name) {
+            continue;
+        }
+
         let Some((detail, documentation)) =
             docs::get_details_and_docs_for_variable(&name, &node, text, file_name)
+        else {
+            continue;
+        };
+
+        let mut item = object! {
+            "label": name.to_owned(),
+            "kind": CompletionItemKind::Variable,
+            "detail": detail,
+        };
+        if !documentation.is_empty() {
+            item["documentation"] = documentation.into();
+        }
+
+        let _ = items.push(item);
+    }
+}
+
+fn add_macro_input_variables(vars: &[Node], text: &str, file_name: &str, items: &mut JsonValue) {
+    log_dbg!(COMPL, "Completion: macro parameters {vars:?}");
+
+    for var_node in vars {
+        let Ok(name) = var_node.utf8_text(text.as_bytes()) else {
+            continue;
+        };
+
+        let Some((detail, documentation)) =
+            docs::get_details_and_docs_for_variable(name, var_node, text, file_name)
         else {
             continue;
         };
@@ -413,7 +448,20 @@ fn add_completion_items_for_block(
     items: &mut JsonValue,
 ) {
     if let Some((var_type, var_node)) = parser::is_location_variable(text, node, line_nr, char_nr) {
-        add_block_variables(&var_node, text, file_name, line_nr, char_nr, items, var_type)
+        let macro_def = node.parent().filter(|parent| parent.kind() == "macro_definition");
+        let params = if let Some(macro_def) = macro_def.as_ref() {
+            let kind = match var_type {
+                parser::VariableKind::Map => parser::MacroArgumentKind::Map,
+                parser::VariableKind::Scratch => parser::MacroArgumentKind::Scratch,
+            };
+            let params = parser::macro_parameters_collect(macro_def, kind);
+            add_macro_input_variables(&params, text, file_name, items);
+            params
+        } else {
+            Vec::new()
+        };
+        let pos = Point { row: line_nr, column: char_nr };
+        add_block_variables(&var_node, text, file_name, pos, items, var_type, &params);
     } else {
         if let Some(probes) = probes_opt {
             add_args_and_retval_keywords(&probes, items);
@@ -1372,6 +1420,50 @@ begin {
         let result = encode_completion(content);
         let item = result["result"]["items"].members().find(|item| item["label"] == "$i").unwrap();
         assert!(item["documentation"].as_str().unwrap().contains(&expected));
+    }
+
+    #[test]
+    fn test_completion_prefers_macro_scratch_parameter_and_keeps_locals() {
+        let text = r#"
+macro increment($x) {
+  $x = $x + 1;
+  let $local = $x + 2;
+  print($local);
+}
+"#;
+        let result = encode_completion(document_content_setup(text, 4, 9));
+        let items = &result["result"]["items"];
+        let mut params = items.members().filter(|item| item["label"] == "$x");
+        let param = params.next().unwrap();
+
+        assert!(param["documentation"].as_str().unwrap().contains(".bt:2"));
+        assert!(params.next().is_none());
+        assert!(items.members().any(|item| item["label"] == "$local"));
+    }
+
+    #[test]
+    fn test_completion_prefers_macro_map_parameter_over_indexed_map() {
+        let text = r#"
+macro show(@hits) {
+  print(@hits[0]);
+}
+
+begin {
+  @hits[0] = 10;
+  @other[0] = 20;
+  show(@other);
+}
+"#;
+        let result = encode_completion(document_content_setup(text, 2, 9));
+        let items = &result["result"]["items"];
+        let mut maps = items.members().filter(|item| {
+            item["label"].as_str().and_then(parser::map_variable_name) == Some("@hits")
+        });
+        let param = maps.next().unwrap();
+
+        assert_eq!(param["label"], "@hits");
+        assert!(param["documentation"].as_str().unwrap().contains(".bt:2"));
+        assert!(maps.next().is_none());
     }
 
     #[test]

@@ -1024,6 +1024,28 @@ fn macro_parameter_kinds(node: &Node) -> Option<Vec<MacroArgumentKind>> {
         .collect()
 }
 
+pub fn macro_parameters_collect<'t>(node: &'t Node, kind: MacroArgumentKind) -> Vec<Node<'t>> {
+    let Some(parameters) = node.child_by_field_name("parameters") else {
+        return Vec::new();
+    };
+
+    if parameters.has_error() || parameters.is_missing() {
+        return Vec::new();
+    }
+
+    let mut cursor = parameters.walk();
+    parameters
+        .named_children(&mut cursor)
+        .filter(|parameter| !parameter.is_extra())
+        .filter(|parameter| match parameter.kind() {
+            "scratch_variable" => kind == MacroArgumentKind::Scratch,
+            "map_variable" => kind == MacroArgumentKind::Map,
+            "identifier" => kind == MacroArgumentKind::Expression,
+            _ => false,
+        })
+        .collect()
+}
+
 fn arg_to_kind(node: Node) -> Option<MacroArgumentKind> {
     if node.kind() == "parenthesized_expression" {
         let mut cursor = node.walk();
