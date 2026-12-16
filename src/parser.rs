@@ -636,13 +636,23 @@ pub fn find_scratch_variable_references<'t>(
     text: &str,
     main_node: &Node<'t>,
     var: &Node,
+    include_declaration: bool,
 ) -> Option<Vec<Node<'t>>> {
     let occurrences: Vec<_> = scratch_variable_occurrences(text, main_node, var, None)?.collect();
     let (_, def) = *occurrences.iter().find(|(occurrence, _)| *occurrence == *var)?;
+
+    let decl = (!include_declaration
+        && def.parent().is_some_and(|parent| {
+            matches!(parent.kind(), "declaration_statement" | "for_statement" | "macro_parameters")
+        }))
+    .then_some(def);
+
     Some(
         occurrences
             .into_iter()
-            .filter_map(|(occurrence, binding)| (binding == def).then_some(occurrence))
+            .filter_map(|(occurrence, binding)| {
+                (binding == def && Some(occurrence) != decl).then_some(occurrence)
+            })
             .collect(),
     )
 }

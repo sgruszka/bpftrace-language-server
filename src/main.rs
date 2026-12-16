@@ -529,7 +529,8 @@ fn encode_references(content: JsonValue) -> JsonValue {
         }
         encode_references_for_nodes(uri, text, ref_nodes)
     } else if let Some(var) = parser::is_location_scratch_variable(&main_node, line_nr, char_nr)
-        && let Some(ref_nodes) = parser::find_scratch_variable_references(text, &main_node, &var)
+        && let Some(ref_nodes) =
+            parser::find_scratch_variable_references(text, &main_node, &var, include_declaration)
     {
         encode_references_for_nodes(uri, text, ref_nodes)
     } else if let Some(param) =
