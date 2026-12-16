@@ -6,6 +6,7 @@ use std::{
 use tree_sitter::{Node, Parser, Point, Query, QueryCursor, StreamingIterator, Tree};
 
 use crate::c_parser;
+use crate::cmd_mod::bpftrace_major_minor_version;
 use crate::log_mod::{self, PARSE};
 use crate::{log_dbg, log_err};
 
@@ -322,7 +323,7 @@ pub fn is_location_record_field<'t>(
     (field == Some(node)).then_some(record)
 }
 
-fn is_bare_macro_use(ident: &Node, text: &str) -> bool {
+fn is_bare_macro_use(ident: &Node, text: &str, version: (u16, u16)) -> bool {
     let Ok(name) = ident.utf8_text(text.as_bytes()) else {
         return false;
     };
@@ -330,7 +331,11 @@ fn is_bare_macro_use(ident: &Node, text: &str) -> bool {
         return false;
     }
 
-    let Some(parent) = ident.parent() else {
+    // Since 0.26, parentheses around a bare type operand preserve its type lookup.
+    let skip_grouping = version >= (0, 26);
+    let Some(parent) = std::iter::successors(ident.parent(), Node::parent)
+        .find(|parent| !skip_grouping || parent.kind() != "parenthesized_expression")
+    else {
         return false;
     };
     if matches!(
@@ -390,7 +395,7 @@ pub fn is_location_macro_use<'t>(
             // Some identifiers contain a keyword token, such as helper or kfunc.
             node.parent().filter(|parent| parent.kind() == "identifier")?
         };
-        is_bare_macro_use(&ident, text).then_some(ident)
+        is_bare_macro_use(&ident, text, bpftrace_major_minor_version()).then_some(ident)
     })
 }
 
@@ -1321,7 +1326,8 @@ pub fn find_macro_references<'t>(name_node: &Node<'t>, text: &str) -> Option<Vec
             find_name_in_query_matches(text, &source, query, name, None, |left, right| {
                 left == right
             });
-        refs.extend(bare_uses.into_iter().filter(|ident| is_bare_macro_use(ident, text)));
+        let version = bpftrace_major_minor_version();
+        refs.extend(bare_uses.into_iter().filter(|ident| is_bare_macro_use(ident, text, version)));
         refs.sort_by_key(Node::start_byte);
     }
 
@@ -1489,6 +1495,32 @@ mod tests {
 
     fn setup_syntax_tree(source_code: &str) -> Tree {
         parse(source_code).unwrap()
+    }
+
+    #[test]
+    fn test_bare_macro_in_parenthesized_type_operand_on_bpftrace_025() {
+        let text = r#"
+begin {
+  print(sizeof(((foo))));
+}
+"#;
+        let tree = setup_syntax_tree(text);
+        let ident = is_location_identifier(&tree.root_node(), 2, 17).unwrap();
+
+        assert!(is_bare_macro_use(&ident, text, (0, 25)));
+    }
+
+    #[test]
+    fn test_bare_macro_in_parenthesized_type_operand_on_bpftrace_026() {
+        let text = r#"
+begin {
+  print(sizeof(((foo))));
+}
+"#;
+        let tree = setup_syntax_tree(text);
+        let ident = is_location_identifier(&tree.root_node(), 2, 17).unwrap();
+
+        assert!(!is_bare_macro_use(&ident, text, (0, 26)));
     }
 
     #[test]
