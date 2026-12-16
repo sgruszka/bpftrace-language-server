@@ -393,7 +393,7 @@ pub fn find_map_variable_references<'t>(
     };
 
     let cmp = |map_full_name: &str, name: &str| map_variable_name(map_full_name) == Some(name);
-    let mut refs = find_name_in_query_matches(text, &scope, query, name, cmp);
+    let mut refs = find_name_in_query_matches(text, &scope, query, name, None, cmp);
     if scope.kind() == "source_file" {
         refs.retain(|node| !is_in_macro(node));
     }
@@ -443,11 +443,13 @@ fn scratch_variable_occurrences<'t>(
     text: &str,
     main_node: &Node<'t>,
     var: &Node,
+    stop_at: Option<Node<'t>>,
 ) -> Option<impl Iterator<Item = (Node<'t>, Node<'t>)>> {
     let name = var.utf8_text(text.as_bytes()).ok()?;
     let query = BPFTRACE_PARSER.scratch_variables.as_ref()?;
-    let vars =
-        find_name_in_query_matches(text, main_node, query, name, |left, right| left == right);
+    let vars = find_name_in_query_matches(text, main_node, query, name, stop_at, |left, right| {
+        left == right
+    });
 
     let mut bindings: Vec<(Node<'t>, Range<usize>)> = Vec::new();
 
@@ -472,9 +474,9 @@ fn scratch_variable_occurrences<'t>(
 pub fn find_scratch_variable_definition<'t>(
     text: &str,
     main_node: &Node<'t>,
-    var: &Node,
+    var: &Node<'t>,
 ) -> Option<Node<'t>> {
-    scratch_variable_occurrences(text, main_node, var)?
+    scratch_variable_occurrences(text, main_node, var, Some(*var))?
         .find_map(|(occurrence, def)| (occurrence == *var).then_some(def))
 }
 
@@ -483,7 +485,7 @@ pub fn find_scratch_variable_references<'t>(
     main_node: &Node<'t>,
     var: &Node,
 ) -> Option<Vec<Node<'t>>> {
-    let occurrences: Vec<_> = scratch_variable_occurrences(text, main_node, var)?.collect();
+    let occurrences: Vec<_> = scratch_variable_occurrences(text, main_node, var, None)?.collect();
     let (_, def) = *occurrences.iter().find(|(occurrence, _)| *occurrence == *var)?;
     Some(
         occurrences
@@ -1137,6 +1139,7 @@ fn find_name_in_query_matches<'t, Cmp>(
     root_node: &Node<'t>,
     query: &Query,
     name: &str,
+    stop_at: Option<Node<'t>>,
     cmp: Cmp,
 ) -> Vec<Node<'t>>
 where
@@ -1154,6 +1157,9 @@ where
 
             if cmp(node_name, name) {
                 refs.push(cap.node);
+                if stop_at == Some(cap.node) {
+                    return refs;
+                }
             }
         }
     }
@@ -1176,7 +1182,7 @@ pub fn find_source_file_func_calls<'t>(
     };
 
     let cmp = |a: &str, b: &str| b == a;
-    find_name_in_query_matches(text, &source_file, query, macro_name, cmp)
+    find_name_in_query_matches(text, &source_file, query, macro_name, None, cmp)
 }
 
 pub fn find_macro_references<'t>(name_node: &Node<'t>, text: &str) -> Option<Vec<Node<'t>>> {
