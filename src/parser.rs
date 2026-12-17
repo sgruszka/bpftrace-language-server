@@ -175,6 +175,8 @@ pub fn find_syntax_location<'t>(
         return ret;
     }
 
+    // Keep the previous syntax location in trailing whitespace if there is a missing token
+    // at the node's end.
     let node = current_node.unwrap();
     if (node.next_sibling().is_none() || postion_before_next_sibling(&node, line_nr, char_nr))
         && node.has_error()
