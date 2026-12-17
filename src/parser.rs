@@ -48,7 +48,7 @@ static BPFTRACE_PARSER: LazyLock<BpftraceParser> = LazyLock::new(|| {
                 (string_literal) @string_literal
                 (macro_definition) @macro_definition
                 (map_declaration) @map_declaration
-                (config_block) @config_block
+                (preamble) @preamble
             ]
             "#,
         ),
@@ -78,12 +78,12 @@ pub fn parse(text: &str) -> Option<Tree> {
 pub enum SyntaxLocation {
     SourceFile,
     Comment,
+    Preamble,
     ProbesList,
     Predicate,
     Action,
     MacroDefinition,
     MapDeclaration,
-    ConfigBlock,
 }
 
 #[derive(PartialEq)]
@@ -128,12 +128,12 @@ fn node_to_syntax_location(node: &Node) -> SyntaxLocation {
         "block_comment" => SyntaxLocation::Comment,
         "line_comment" => SyntaxLocation::Comment,
         "string_literal" => SyntaxLocation::Comment, // For completion purpose this is equivalent
+        "preamble" => SyntaxLocation::Preamble,
         "probes_list" => SyntaxLocation::ProbesList,
         "predicate" => SyntaxLocation::Predicate,
         "action" => SyntaxLocation::Action,
         "macro_definition" => SyntaxLocation::MacroDefinition,
         "map_declaration" => SyntaxLocation::MapDeclaration,
-        "config_block" => SyntaxLocation::ConfigBlock,
         _ => SyntaxLocation::SourceFile,
     }
 }
@@ -682,6 +682,26 @@ pub fn is_location_macro_body<'t>(
     let pos = postition_relative_to_node(&block_node, line_nr, char_nr);
     if pos == Position::Within {
         return Some(block_node);
+    }
+
+    None
+}
+
+pub fn is_location_config_block<'t>(
+    preamble_node: &'t Node,
+    line_nr: usize,
+    char_nr: usize,
+) -> Option<Node<'t>> {
+    assert_eq!(preamble_node.kind(), "preamble");
+
+    let mut cursor = preamble_node.walk();
+    if let Some(config_block) =
+        preamble_node.named_children(&mut cursor).find(|child| child.kind() == "config_block")
+    {
+        let pos = postition_relative_to_node(&config_block, line_nr, char_nr);
+        if pos == Position::Within {
+            return Some(config_block);
+        }
     }
 
     None

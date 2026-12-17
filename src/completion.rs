@@ -1117,6 +1117,12 @@ pub fn encode_completion(content: JsonValue) -> JsonValue {
         return data;
     }
 
+    if loc == SyntaxLocation::Preamble
+        && parser::is_location_config_block(&node, line_nr, char_nr).is_some()
+    {
+        return encode_completion_for_config_block();
+    }
+
     if loc == SyntaxLocation::SourceFile || loc == SyntaxLocation::ProbesList {
         let up_to_char = char_nr.saturating_add(1);
         let line_head = if let Some(splited_line) = line_str.split_at_checked(up_to_char) {
@@ -1128,10 +1134,6 @@ pub fn encode_completion(content: JsonValue) -> JsonValue {
 
         log_dbg!(COMPL, "Complete for line head: '{line_head}'");
         return encode_completion_for_line(line_head);
-    }
-
-    if loc == SyntaxLocation::ConfigBlock {
-        return encode_completion_for_config_block();
     }
 
     encode_no_completion()

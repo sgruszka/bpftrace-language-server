@@ -427,7 +427,8 @@ pub fn encode_hover(content: JsonValue) -> JsonValue {
         && let Some(var_node) = parser::is_location_map_variable(text, &node, line_nr, char_nr)
     {
         data = encode_hover_for_variable(&node, &var_node, text, file_name, VariableKind::Map);
-    } else if loc == SyntaxLocation::ConfigBlock
+    } else if loc == SyntaxLocation::Preamble
+        && parser::is_location_config_block(&node, line_nr, char_nr).is_some()
         && let Some(variable) = parser::is_location_identifier(&node, line_nr, char_nr)
     {
         data = encode_hover_for_config_variable(&variable, text);
