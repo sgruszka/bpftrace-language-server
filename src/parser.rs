@@ -725,27 +725,16 @@ pub fn is_location_config_block<'t>(
 }
 
 pub fn within_c_preamble(node: &Node, line_nr: usize, char_nr: usize) -> bool {
-    let root = node_to_root(*node);
-    pos_within_c_preamble(&root, Point::new(line_nr, char_nr))
-}
-
-fn pos_within_c_preamble(node: &Node, pos: Point) -> bool {
-    // C definitions must precede config, imports, and the script body.
-    let mut cursor = node.walk();
-    node.named_children(&mut cursor).take_while(|child| child.start_position() < pos).all(|child| {
-        match child.kind() {
-            "preamble" | "ERROR" => pos_within_c_preamble(&child, pos),
-            "config_block" | "import_statement" | "map_declaration" | "macro_definition"
-            | "action_block" | "probes_list" | "probe" | "action" => false,
-            _ => true,
-        }
-    })
+    let bounds = script_section_bounds(&node_to_root(*node));
+    let end = bounds.config_import_start.or(bounds.body_start);
+    end.is_none_or(|end| Point::new(line_nr, char_nr) <= end)
 }
 
 #[derive(Default)]
 struct ScriptSectionBounds {
     preamble_end: Point,
     body_start: Option<Point>,
+    config_import_start: Option<Point>,
     c_end: Point,
     has_config: bool,
 }
@@ -760,11 +749,9 @@ fn script_section_bounds(node: &Node) -> ScriptSectionBounds {
                 bounds.c_end = child.end_position();
                 bounds.preamble_end = child.end_position();
             }
-            "config_block" => {
-                bounds.has_config = true;
-                bounds.preamble_end = child.end_position();
-            }
-            "import_statement" => {
+            "config_block" | "import_statement" => {
+                bounds.has_config |= child.kind() == "config_block";
+                bounds.config_import_start.get_or_insert(child.start_position());
                 bounds.preamble_end = child.end_position();
             }
             "action_block" | "macro_definition" | "map_declaration" | "probes_list" | "probe"
@@ -777,6 +764,8 @@ fn script_section_bounds(node: &Node) -> ScriptSectionBounds {
                 bounds.preamble_end = bounds.preamble_end.max(inner.preamble_end);
                 bounds.c_end = bounds.c_end.max(inner.c_end);
                 bounds.has_config |= inner.has_config;
+                bounds.config_import_start =
+                    bounds.config_import_start.or(inner.config_import_start);
                 if inner.body_start.is_some() {
                     bounds.body_start = inner.body_start;
                     break;
