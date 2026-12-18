@@ -708,12 +708,16 @@ pub fn is_location_config_block<'t>(
 }
 
 pub fn within_c_preamble(node: &Node, line_nr: usize, char_nr: usize) -> bool {
-    // Preamble also contains config, imports, and map declarations.
-    let pos = Point::new(line_nr, char_nr);
+    let root = node_to_root(*node);
+    pos_within_c_preamble(&root, Point::new(line_nr, char_nr))
+}
+
+fn pos_within_c_preamble(node: &Node, pos: Point) -> bool {
+    // C definitions must precede config, imports, and the script body.
     let mut cursor = node.walk();
     node.named_children(&mut cursor).take_while(|child| child.start_position() < pos).all(|child| {
         match child.kind() {
-            "preamble" | "ERROR" => within_c_preamble(&child, line_nr, char_nr),
+            "preamble" | "ERROR" => pos_within_c_preamble(&child, pos),
             "config_block" | "import_statement" | "map_declaration" | "macro_definition"
             | "action_block" | "probes_list" | "action" => false,
             _ => true,
@@ -1153,24 +1157,16 @@ pub fn find_variables<'t>(
     variables
 }
 
-fn node_to_source_file(n: Node) -> Option<Node> {
-    if n.kind() == "source_file" {
-        return Some(n);
-    }
-
-    let mut node = n;
-
-    let source_file = loop {
-        let parent = node.parent()?;
-
-        if parent.kind() == "source_file" {
-            break parent;
-        }
-
+fn node_to_root(mut node: Node) -> Node {
+    while let Some(parent) = node.parent() {
         node = parent;
-    };
+    }
+    node
+}
 
-    Some(source_file)
+fn node_to_source_file(node: Node) -> Option<Node> {
+    let root = node_to_root(node);
+    (root.kind() == "source_file").then_some(root)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

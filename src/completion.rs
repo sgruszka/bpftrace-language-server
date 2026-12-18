@@ -1440,6 +1440,18 @@ begin {}
     }
 
     #[test]
+    fn test_preprocessor_completion_in_recovered_preamble_after_probe() {
+        let text = r#"
+begin {}
+#include <stdint.h>
+begin {}
+"#;
+        let result = encode_completion(document_content_setup(text, 2, 4));
+
+        assert!(result["result"]["items"].is_empty());
+    }
+
+    #[test]
     fn test_define_completion() {
         let text = r#"
 #define MAX 64
