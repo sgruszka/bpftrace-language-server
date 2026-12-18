@@ -1031,6 +1031,33 @@ fn encode_completion_for_config_block() -> JsonValue {
     }
 }
 
+fn encode_completion_for_c_preproc(
+    line_str: &str,
+    _line_nr: usize,
+    char_nr: usize,
+) -> Option<JsonValue> {
+    let char_nr = char_nr.saturating_add(1);
+    let line = line_str.get(..char_nr)?.trim_start_matches([' ', '\t']);
+    let prefix = line.strip_prefix('#')?.trim_start_matches([' ', '\t']);
+    let start = char_nr - line.len();
+
+    if line_str[start..].starts_with("#!") || !prefix.bytes().all(|c| c.is_ascii_alphabetic()) {
+        return None;
+    }
+
+    let mut items = JsonValue::new_array();
+
+    let keywords = ["include", "define", "if", "ifdef", "ifndef", "elif", "else", "endif"];
+    for kw in keywords.into_iter().filter(|kw| kw.starts_with(prefix)) {
+        let _ = items.push(object! {
+            "label": format!("#{kw}"),
+            "kind": CompletionItemKind::Keyword,
+        });
+    }
+
+    Some(object! { "result": { "isIncomplete": true, "items": items } })
+}
+
 #[allow(clippy::collapsible_else_if)]
 pub fn encode_completion(content: JsonValue) -> JsonValue {
     let (uri, line_nr, char_nr) = unpack_text_document_info(content);
@@ -1120,7 +1147,17 @@ pub fn encode_completion(content: JsonValue) -> JsonValue {
     if loc == SyntaxLocation::Preamble
         && parser::is_location_config_block(&node, line_nr, char_nr).is_some()
     {
+        log_dbg!(COMPL, "Completion for config block");
         return encode_completion_for_config_block();
+    }
+
+    if (loc == SyntaxLocation::SourceFile || loc == SyntaxLocation::Preamble)
+        && parser::within_c_preamble(&node, line_nr, char_nr)
+    {
+        log_dbg!(COMPL, "Completion for C preproc: {line_str}");
+        if let Some(compl) = encode_completion_for_c_preproc(line_str, line_nr, char_nr) {
+            return compl;
+        }
     }
 
     if loc == SyntaxLocation::SourceFile || loc == SyntaxLocation::ProbesList {
@@ -1345,6 +1382,61 @@ mod tests {
         for p in probes_vec {
             compare_btf_and_cmd(p);
         }
+    }
+
+    #[test]
+    fn test_preprocessor_completion_at_hash() {
+        let text = r#"
+#
+begin {}
+"#;
+        let result = encode_completion(document_content_setup(text, 1, 1));
+        let labels: Vec<_> =
+            result["result"]["items"].members().filter_map(|item| item["label"].as_str()).collect();
+
+        assert_eq!(
+            labels,
+            ["#include", "#define", "#if", "#ifdef", "#ifndef", "#elif", "#else", "#endif"]
+        );
+    }
+
+    #[test]
+    fn test_preprocessor_completion_for_partial_directive_before_config() {
+        let text = r#"
+#define LIMIT 32
+  # inc <stdint.h>
+config = { stack_mode = raw; }
+begin {}
+"#;
+        let result = encode_completion(document_content_setup(text, 2, 7));
+        let items = &result["result"]["items"];
+        let item = items.members().find(|item| item["label"] == "#include").unwrap();
+
+        assert_eq!(items.len(), 1);
+        assert!(item["textEdit"].is_null());
+    }
+
+    #[test]
+    fn test_preprocessor_completion_after_config() {
+        let text = r#"
+config = { stack_mode = raw; }
+#inc
+begin {}
+"#;
+        let result = encode_completion(document_content_setup(text, 2, 4));
+
+        assert!(result["result"]["items"].is_empty());
+    }
+
+    #[test]
+    fn test_preprocessor_completion_after_probe() {
+        let text = r#"
+begin {}
+#def
+"#;
+        let result = encode_completion(document_content_setup(text, 2, 4));
+
+        assert!(result["result"]["items"].is_empty());
     }
 
     #[test]

@@ -328,7 +328,7 @@ fn encode_initalize_result() -> JsonValue {
         "referencesProvider": true,
         // "codeActionProvider": true,
         "completionProvider": {
-            "triggerCharacters": [":", ".", ">", "$", "@", "/"],
+            "triggerCharacters": [":", ".", ">", "$", "@", "/", "#"],
             "resolveProvider": true,
         },
         "documentFormattingProvider": true,

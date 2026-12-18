@@ -707,6 +707,20 @@ pub fn is_location_config_block<'t>(
     None
 }
 
+pub fn within_c_preamble(node: &Node, line_nr: usize, char_nr: usize) -> bool {
+    // Preamble also contains config, imports, and map declarations.
+    let pos = Point::new(line_nr, char_nr);
+    let mut cursor = node.walk();
+    node.named_children(&mut cursor).take_while(|child| child.start_position() < pos).all(|child| {
+        match child.kind() {
+            "preamble" | "ERROR" => within_c_preamble(&child, line_nr, char_nr),
+            "config_block" | "import_statement" | "map_declaration" | "macro_definition"
+            | "action_block" | "probes_list" | "action" => false,
+            _ => true,
+        }
+    })
+}
+
 pub fn is_location_macro_name<'t>(
     macro_node: &'t Node,
     line_nr: usize,
