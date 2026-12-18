@@ -2,6 +2,9 @@
 This file originates from https://github.com/bpftrace/bpftrace
 It is licensed under the Apache License, Version 2.0
 See the LICENSE file of that project or https://www.apache.org/licenses/LICENSE-2.0
+
+Last synchronized with bpftrace commit:
+1f6c6423258ff2e73e4e5ea36b57bbb98896632f
 -->
 ## Probes
 
@@ -18,7 +21,7 @@ It is possible to associate multiple probes with a single action as long as the
 action is valid for all specified probes. Multiple probes can be specified as a
 comma (`,`) separated list:
 
-```
+```bpftrace
 kprobe:tcp_reset,kprobe:tcp_v4_rcv {
   printf("Entered: %s\n", probe);
 }
@@ -26,7 +29,7 @@ kprobe:tcp_reset,kprobe:tcp_v4_rcv {
 
 Wildcards are supported too:
 
-```
+```bpftrace
 kprobe:tcp_* {
   printf("Entered: %s\n", probe);
 }
@@ -34,7 +37,7 @@ kprobe:tcp_* {
 
 Both can be combined:
 
-```
+```bpftrace
 kprobe:tcp_reset,kprobe:*socket* {
   printf("Entered: %s\n", probe);
 }
@@ -96,7 +99,7 @@ Specifying an `END` probe doesn’t override the printing of 'non-empty' maps at
 exit. To prevent printing, clear all used maps in the `END` probe.
 
 #### Example
-```
+```bpftrace
 end {
   clear(@map1);
   clear(@map2);
@@ -117,7 +120,7 @@ probes, you must run bpftrace in test mode: `bpftrace --test ...`; otherwise
 `test` probes will be ignored.
 
 **Example**
-```
+```bpftrace
 test:okay {
   print("I'm okay! This output will be suppressed.");
 }
@@ -126,6 +129,29 @@ test:failure {
   print("This is a failure! This output will be shown");
   return 1;
 }
+```
+
+Since bpftrace v0.28, when a `test` probe returns a non-zero value, the source
+line of the failing `return` is reported. This identifies which check failed
+in a test with multiple checks.
+
+```bpftrace
+test:multiple_checks {
+  if (1 + 1 != 2) {
+    return 1;
+  }
+  if (2 * 2 != 5) {
+    return 1;
+  }
+}
+```
+
+A failure of the second check is reported as:
+
+```
+[ RUN      ] multiple_checks
+test:multiple_checks failed at line 6
+[  FAILED  ] multiple_checks (1000 μs)
 ```
 
 **Availability**
@@ -146,7 +172,7 @@ probes, use bench mode with `bpftrace --bench ...`; otherwise, `bench` probes
 will be ignored.
 
 **Example**
-```
+```bpftrace
 bench:lhist {
   @a = lhist(rand % 10, 1, 10, 1);
 }
@@ -189,7 +215,7 @@ function is called by the bpftrace runtime when the bpftrace process receives
 specific events, such as a `SIGUSR1` signal.
 
 **Example**
-```
+```bpftrace
 self:signal:SIGUSR1 {
   print("abc");
 }
@@ -229,7 +255,7 @@ The `count` option specifies how many events must happen before the probe fires
 This will fire once for every 1,000,000 cache misses.
 
 **Example**
-```
+```bpftrace
 hardware:cache-misses:1e6 { @[pid] = count(); }
 ```
 
@@ -248,7 +274,7 @@ nanoseconds; e.g., `interval:1s`, `interval:1000000000`, and `interval:s:1` are
 all equivalent.
 
 **Example**
-```
+```bpftrace
 tracepoint:raw_syscalls:sys_enter { @syscalls = count(); }
 interval:1s { print(@syscalls); clear(@syscalls); }
 ```
@@ -270,7 +296,7 @@ Each iterator probe provides a set of fields that could be accessed with the
 via the `-lv` option as described below.
 
 **Examples**
-```
+```bpftrace
 iter:task { printf("%s:%d\n", ctx.task.comm, ctx.task.pid); }
 /*
  * Sample output:
@@ -283,7 +309,7 @@ iter:task { printf("%s:%d\n", ctx.task.comm, ctx.task.pid); }
  */
 ```
 
-```
+```bpftrace
 iter:task_file {
   printf("%s:%d %d:%s\n", ctx.task.comm, ctx.task.pid, ctx.fd, path(ctx.file.f_path));
 }
@@ -299,7 +325,7 @@ iter:task_file {
  */
 ```
 
-```
+```bpftrace
 iter:task_vma {
   printf("%s %d %lx-%lx\n", comm, pid, ctx.vma.vm_start, ctx.vma.vm_end);
 }
@@ -317,14 +343,14 @@ to /sys/fs/bpf.
 
 **relative pin**
 
-```
+```bpftrace
 iter:task:list { printf("%s:%d\n", ctx.task.comm, ctx.task.pid); }
 // Prints: Program pinned to /sys/fs/bpf/list
 ```
 
 **absolute pin**
 
-```
+```bpftrace
 iter:task_file:/sys/fs/bpf/files {
   printf("%s:%d %s\n", ctx.task.comm, ctx.task.pid, path(ctx.file.f_path));
 }
@@ -352,7 +378,7 @@ programs. Only programs with a BTF ID can be attached, and the `args` builtin is
 unavailable for these variants.
 
 **Example**
-```
+```bpftrace
 fentry:vmlinux:x86_pmu_stop {
   printf("pmu %s stop\n", str(args.event.pmu.name));
 }
@@ -380,7 +406,7 @@ An optional program ID restricts the match to a specific program. The `args`
 builtin is unavailable for this variant.
 
 **Example**
-```
+```bpftrace
 fexit:vmlinux:fget {
   printf("fd %d name %s\n", args.fd, str(retval.f_path.dentry.d_name.name));
 }
@@ -428,17 +454,58 @@ If kernel BTF is available, its types can be used without manually defining
 structs.
 
 **Examples**
-```
+```bpftrace
 kprobe:tcp_reset {
   @tcp_resets = count();
 }
 ```
 
 This probe reads the path passed to `vfs_open` using kernel BTF types:
-```
+```bpftrace
 kprobe:vfs_open {
   printf("open path: %s\n", str(((struct path *)arg0).dentry.d_name.name));
 }
+```
+
+**Source locations (since bpftrace v0.28)**
+
+* `kprobe[:module]@file:line[:col]`
+
+If DWARF debugging symbols are available for the kernel or its modules,
+`kprobe` can attach to a source location. The path may be absolute or relative,
+and the line and optional column must refer to a valid statement. The optional
+module before `@` selects a kernel module, with `vmlinux` denoting the kernel
+image itself.
+
+```bpftrace
+kprobe@fs/open.c:1077 {
+  printf("0x%lx\n", reg("ip"));
+  exit();
+}
+```
+
+```bpftrace
+kprobe:my_module@main.c:42 {
+  printf("0x%lx\n", reg("ip"));
+  exit();
+}
+```
+
+Probe listing can check whether a source location is attachable. It prints
+the location if it can be attached to.
+
+```
+# bpftrace -l 'kprobe@fs/open.c:1077'
+kprobe@fs/open.c:1077
+```
+
+`kprobe:[MODULE:]FUNC@` lists attachable source lines of an out-of-line kernel
+function. An optional trailing `*` is accepted for compatibility. This feature
+is experimental and may omit some attachable lines.
+
+```
+# bpftrace -l 'kprobe:vfs_read@'
+kprobe@fs/read_write.c:551
 ```
 
 ### kretprobe [..]
@@ -464,7 +531,7 @@ as nanoseconds; e.g., `profile:1s`, `profile:1000000000`, and `profile:s:1` are
 all equivalent.
 
 **Example**
-```
+```bpftrace
 profile:hz:99 { @[tid] = count(); }
 ```
 
@@ -479,7 +546,7 @@ lower overhead. Raw arguments are available through `argN`; when BTF is
 available, typed arguments are also available through `args`.
 
 **Example**
-```
+```bpftrace
 rawtracepoint:vmlinux:kfree_skb {
   printf("%llx %llx\n", arg0, args.skb);
 }
@@ -512,7 +579,7 @@ The event names are:
 * `bpf-output`
 
 **Example**
-```
+```bpftrace
 software:faults:100 { @[comm] = count(); }
 ```
 This roughly counts who is causing page faults, by sampling the process name for
@@ -526,11 +593,18 @@ Kernel static tracepoint probe. Short name `t`.
 * `tracepoint:subsys:event`
 
 `tracepoint` attaches to a statically defined kernel event. Event fields are
-available through the `args` struct. Tracepoints are defined in the kernel
+available through `args`. Tracepoints are defined in the kernel
 source and generally provide a stable interface.
 
+Since bpftrace v0.28, `args` is a record that can be printed, copied into
+scratch variables and maps, or used as a map key. The common header fields
+(`common_type`, `common_flags`, `common_preempt_count`, and `common_pid`) are
+excluded. Unsupported or zero-sized fields are omitted, with a warning in
+verbose mode (`-v`). Using `args` when no supported fields remain is an error.
+In earlier versions, event fields are available through the `args` struct.
+
 **Example**
-```
+```bpftrace
 tracepoint:syscalls:sys_enter_openat {
   printf("%s %s\n", comm, str(args.filename));
 }
@@ -555,7 +629,7 @@ resolves it through `/etc/ld.so.cache`. Use a versioned SONAME to select a
 specific library version.
 
 **Example**
-```
+```bpftrace
 uprobe:libc:malloc { printf("Allocated %d bytes\n", arg0); }
 ```
 
@@ -586,7 +660,7 @@ You can target the entire host (or an entire process’s address space by using
 the `-p` option) by using a single wildcard in place of `binary_path` or
 `library_path`:
 
-```
+```bpftrace
 usdt:*:loop { printf("hi\n"); }
 ```
 
@@ -595,7 +669,7 @@ different types, which may cause errors when using `argN`.
 
 Arguments are available via the `argN` builtins:
 
-```
+```bpftrace
 usdt:/root/tick:loop { printf("%s: %d\n", str(arg0), arg1); }
 ```
 
@@ -673,7 +747,7 @@ monitoring read or write.
 
 Print the call stack every time the `jiffies` variable is updated:
 
-```
+```bpftrace
 watchpoint:0x$(awk '$3 == "jiffies" {print $1}' /proc/kallsyms):8:w {
   @[kstack] = count();
 }

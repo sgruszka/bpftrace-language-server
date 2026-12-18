@@ -3,6 +3,9 @@ This file originates from https://github.com/bpftrace/bpftrace
 It is licensed under the Apache License, Version 2.0
 See the LICENSE file of that project or
 https://www.apache.org/licenses/LICENSE-2.0
+
+Last synchronized with bpftrace commit:
+1f6c6423258ff2e73e4e5ea36b57bbb98896632f
 -->
 ## Config Variables
 
@@ -181,6 +184,19 @@ line details to `bpftrace` stack traces. It also labels inlined functions in
 
 **Availability**
 Since bpftrace v0.24
+
+### show_modules [0.28..]
+Controls whether kernel symbol names include their module name.
+
+Default: `false`
+
+When set to `true`, the names printed for `ksym` and `func` in kernel probes
+are prefixed with the kernel module to which the function belongs, e.g.
+`nf_tables:nft_register_chain_type`, or with `vmlinux` for the kernel image
+itself. This is also the format accepted by `kaddr` for a module symbol.
+
+**Availability**
+Since bpftrace v0.28
 
 ### stack_mode [..]
 Sets the output format for `ustack` and `kstack` stack traces.

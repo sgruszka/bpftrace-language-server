@@ -2,6 +2,9 @@
 This file originates from https://github.com/bpftrace/bpftrace
 It is licensed under the Apache License, Version 2.0
 See the LICENSE file of that project or https://www.apache.org/licenses/LICENSE-2.0
+
+Last synchronized with bpftrace commit:
+1f6c6423258ff2e73e4e5ea36b57bbb98896632f
 -->
 
 ### abs_path [0.28..]
@@ -12,7 +15,7 @@ Resolves a relative path or filename to an absolute path.
 If `path` is empty, the returned string is empty.
 
 **Example**
-```
+```bpftrace
 tracepoint:syscalls:sys_enter_openat {
   print(abs_path(str(args.filename), 32));
 }
@@ -41,13 +44,40 @@ arm64 kernel returns `arm`.
 **Availability**
 Since bpftrace v0.28
 
-### assert [0.24..]
+### assert [0.24..0.27]
 Terminates the script with an error code if a condition is false.
 
 - `void assert(bool condition, string message)`
 
 **Availability**
 Since bpftrace v0.24
+
+### assert [0.28..]
+Terminates the script with an error code if a condition is false.
+
+- `void assert(bool condition)`
+- `void assert(bool condition, string message)`
+
+When no message is supplied, the condition's original source text is used as
+the message. The condition is evaluated once.
+
+**Example**
+```bpftrace
+fentry:vmlinux:gro_receive_skb { assert(args.skb.len < 128) }
+/*
+ * Sample output:
+ * stdlib/base.bt:46:5-40: ERROR: Assertion failed: args.skb.len < 128
+ * stdlib/base.bt:40:3-34: ERROR: expanded from
+ *   assert(cond, source_text(cond));
+ *   ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+ * stdin:1:34-60: ERROR: expanded from
+ * fentry:vmlinux:gro_receive_skb { assert(args.skb.len < 128) }
+ *                                  ~~~~~~~~~~~~~~~~~~~~~~~~~~
+ */
+```
+
+**Availability**
+Since bpftrace v0.24. The one-argument form is available since v0.28.
 
 ### assert_str [0.25..]
 Checks that this value is string-like.
@@ -93,7 +123,7 @@ used to print everything in hex form, including ASCII characters. The similar
 spaces between bytes (e.g. `0a fe`).
 
 **Example**
-```
+```bpftrace
 interval:s:1 {
   printf("%r\n", buf(kaddr("avenrun"), 8));
 }
@@ -119,7 +149,7 @@ string and arguments that `printf` does. If the file cannot be opened or read an
 error is printed to stderr.
 
 **Example**
-```
+```bpftrace
 tracepoint:syscalls:sys_enter_execve {
   cat("/proc/%d/maps", pid);
 }
@@ -161,7 +191,7 @@ the cgroup with the given id isn’t present here (e.g. when running in a Docker
 container), the cgroup path won’t be found (unlike when looking up the cgroup
 path of a process via /proc/.../cgroup).
 
-```
+```bpftrace
 BEGIN {
   $cgroup_path = cgroup_path(3436);
   print($cgroup_path);
@@ -180,7 +210,7 @@ Returns the cgroup v2 ID for a cgroup path.
 
 **compile time**
 
-```
+```bpftrace
 BEGIN {
   print(cgroupid("/sys/fs/cgroup/system.slice"));
 }
@@ -196,8 +226,10 @@ Clear all keys/values from a map.
 
 **async**
 
+Since bpftrace v0.28, use `delete(m)` to remove all keys/values synchronously.
+
 **Example**
-```
+```bpftrace
 interval:ms:100 {
   @[rand % 10] = count();
 }
@@ -299,7 +331,7 @@ Pointer to the current task's `task_struct`.
 
 - `uint64 curtask`
 
-This utilizes the BPF helper `get_current_task`.
+This utilizes the BPF helper `bpf_get_current_task`.
 
 **Availability**
 Since bpftrace v0.22
@@ -310,7 +342,7 @@ Returns a pointer to the current task's `task_struct`.
 - `uint64 curtask()`
 - `uint64 curtask`
 
-This utilizes the BPF helper `get_current_task`.
+This utilizes the BPF helper `bpf_get_current_task`.
 
 **Availability**
 Since bpftrace v0.22
@@ -345,7 +377,7 @@ Returns the default unbounded length.
 **Availability**
 Since bpftrace v0.25
 
-### delete [..]
+### delete [..0.27]
 Removes one key and its value from a map.
 
 - `bool delete(map m, mapkey k)`
@@ -358,11 +390,11 @@ syntax would be: `delete(@mymap, (3, "hello"));`.
 
 If deletion fails (e.g. the key doesn’t exist) the function returns false (0).
 If the return value of `delete` isn't used, you will get a compile-time warning,
-whether or not the deletion succeeds. Use `_ = delete(...)` to discard it without
-a warning.
+whether or not the deletion succeeds. Use `_ = delete(...)` to discard it
+without a warning.
 
 **Examples**
-```
+```bpftrace
 @a[1] = 1;
 delete(@a, 1); // warning (return value is discarded)
 if (delete(@a, 2)) { // no warning (return value is used)
@@ -375,7 +407,7 @@ _ = delete(@a, 2); // no warning (return value is explicitly discarded)
 The, now deprecated, API (supported in version &lt;= 0.21.x) of passing map
 arguments with the key is still supported: e.g. `delete(@mymap[3, "hello"]);`.
 
-```
+```bpftrace
 kprobe:dummy {
   @scalar = 1;
   delete(@scalar); // ok
@@ -384,6 +416,62 @@ kprobe:dummy {
   @associative[1,2] = 1;
   delete(@associative, (1,2)); // ok
   delete(@associative); // error
+  delete(@associative, 1); // error
+
+  // deprecated but ok
+  delete(@single["hello"]);
+  delete(@associative[1, 2]);
+}
+```
+
+### delete [0.28..]
+Removes one or all keys and their values from a map.
+
+- `bool delete(map m, mapkey k)`
+- `bool delete(map m)`
+- deprecated `bool delete(mapkey k)`
+
+For scalar maps (e.g. no explicit keys), the key is omitted.
+For maps with explicit keys, omitting the key deletes all of the map's entries
+and returns false if some entries could not be deleted.
+
+Unlike `clear`, deletion happens synchronously in the kernel during the call,
+so it cannot be dropped. Entries added concurrently by other probes may remain
+afterwards. An earlier `print` of the map in the same probe may also see an
+empty map, since printing happens asynchronously.
+
+For map keys that are composed of multiple values (e.g.
+`@mymap[3, "hello"] = 1` - remember these values are represented as a tuple) the
+syntax would be: `delete(@mymap, (3, "hello"));`.
+
+If deletion fails (e.g. the key doesn’t exist) the function returns false (0).
+If the return value of `delete` isn't used, you will get a compile-time warning,
+whether or not the deletion succeeds. Use `_ = delete(...)` to discard it
+without a warning.
+
+**Examples**
+```bpftrace
+@a[1] = 1;
+delete(@a, 1); // warning (return value is discarded)
+if (delete(@a, 2)) { // no warning (return value is used)
+  // ...
+}
+$did_delete = delete(@a, 2); // no warning (return value is used)
+_ = delete(@a, 2); // no warning (return value is explicitly discarded)
+```
+
+The, now deprecated, API (supported in version &lt;= 0.21.x) of passing map
+arguments with the key is still supported: e.g. `delete(@mymap[3, "hello"]);`.
+
+```bpftrace
+kprobe:dummy {
+  @scalar = 1;
+  delete(@scalar); // ok
+  @single["hello"] = 1;
+  delete(@single, "hello"); // ok
+  @associative[1,2] = 1;
+  delete(@associative, (1,2)); // ok
+  delete(@associative); // ok, deletes all keys/values
   delete(@associative, 1); // error
 
   // deprecated but ok
@@ -416,7 +504,7 @@ unwind information for a process, a runtime warning is emitted.
 `dw_ustack` is an unstable feature. By default a warning is printed when it is
 used. Set the config flag to suppress the warning or to make it an error:
 
-```
+```bpftrace
 config = { unstable_dw_ustack=enable }
 ```
 
@@ -443,7 +531,7 @@ Formats and prints an error message with its source location.
 with the source location.
 
 **Example**
-```
+```bpftrace
 BEGIN { errorf("Something bad with args: %d, %s", 10, "arg2"); }
 // Prints: stdin:1:9-62: ERROR: Something bad with args: 10, arg2
 ```
@@ -463,7 +551,7 @@ trigger (if specified) and maps will be printed. An optional exit code can be
 provided.
 
 **Example**
-```
+```bpftrace
 BEGIN {
   exit(1);
 }
@@ -482,7 +570,7 @@ and halts compilation if it is visited. All args have to be literals since they
 are evaluated at compile time.
 
 **Example**
-```
+```bpftrace
 BEGIN {
   if ($1 < 2) {
     fail("Expected the first positional param to be greater than 1. Got %d", $1);
@@ -504,7 +592,7 @@ result. Use this instead of `has_key` and a map access to avoid an additional
 map lookup. Error if called with a map that has no keys (aka scalar map).
 
 **Example**
-```
+```bpftrace
 kprobe:dummy_probe {
   @map[2] = (1, "hello");
   let $val;
@@ -559,6 +647,9 @@ Name of the current function being traced (kprobes,uprobes,fentry).
 * uretprobe
 * fentry
 * fexit
+
+Since bpftrace v0.28, if the `show_modules` config variable is set, the name in
+kernel probes is prefixed with its kernel module, e.g. `vmlinux:vfs_read`.
 
 ### getopt [0.24..0.24]
 Reads a named command-line option.
@@ -657,7 +748,7 @@ if called with a map that has no keys (aka scalar map). Return value can also be
 used for scratch variables and map keys/values.
 
 **Example**
-```
+```bpftrace
 kprobe:dummy {
   @associative[1,2] = 1;
   if (!has_key(@associative, (1,3))) { // ok
@@ -686,7 +777,7 @@ Return `true` if the key exists in this map. Otherwise return `false`. Error if
 called with a map that has no keys (aka scalar map).
 
 **Example**
-```
+```bpftrace
 kprobe:dummy {
   @associative[1,2] = 1;
   if (!has_key(@associative, (1,3))) { // ok
@@ -711,6 +802,17 @@ Determine whether the given expression is an array.
 **Availability**
 Since bpftrace v0.25
 
+### is_big_endian [0.28..]
+Returns true if the host stores integers in big endian byte order.
+
+- `bool is_big_endian()`
+- `bool is_big_endian`
+
+**compile time**
+
+**Availability**
+Since bpftrace v0.28
+
 ### is_err [0.26..]
 Checks whether a pointer encodes a kernel error.
 
@@ -725,7 +827,7 @@ the `ERR_PTR` macro. These are pointer values in the range
 This is equivalent to the kernel's `IS_ERR()` macro.
 
 **Example**
-```
+```bpftrace
 fexit:do_filp_open {
   if (is_err(retval)) {
     printf("error: %ld\n", (int64)retval);
@@ -813,7 +915,7 @@ The concatenation of the array members is done in BPF and the printing happens
 in userspace.
 
 **Example**
-```
+```bpftrace
 tracepoint:syscalls:sys_enter_execve {
   join(args.argv);
 }
@@ -827,7 +929,7 @@ Returns the address of a kernel symbol.
 **compile time**
 
 **Example**
-```
+```bpftrace
 interval:s:1 {
   $avenrun = kaddr("avenrun");
   $load1 = *$avenrun;
@@ -835,6 +937,20 @@ interval:s:1 {
 ```
 
 You can find all kernel symbols at `/proc/kallsyms`.
+
+Since bpftrace v0.28, symbols of loadable kernel modules are supported too. A
+bare name resolves to the first match in `/proc/kallsyms`, so the kernel image
+takes precedence over modules. To select a specific module, qualify the symbol
+with its module name. Use `vmlinux` to refer to the kernel image itself.
+
+```bpftrace
+begin {
+  $max = *(uint32 *)kaddr("nf_conntrack:nf_conntrack_max");
+}
+```
+
+The address is resolved when the program is compiled and baked into it.
+Unloading and reloading the module invalidates that address.
 
 ### kfunc_allowed [0.25..]
 Determine if a kfunc is supported for particular probe types.
@@ -877,7 +993,7 @@ Returns a kernel stack trace.
 These are implemented using BPF stack maps.
 
 **Examples**
-```
+```bpftrace
 kprobe:ip_output { @[kstack()] = count(); }
 /*
  * Sample output:
@@ -900,7 +1016,7 @@ kprobe:ip_output { @[kstack()] = count(); }
 
 Sampling only three frames from the stack (limit = 3):
 
-```
+```bpftrace
 kprobe:ip_output { @[kstack(3)] = count(); }
 /*
  * Sample output:
@@ -915,7 +1031,7 @@ kprobe:ip_output { @[kstack(3)] = count(); }
 You can also choose a different output format. Available formats are `bpftrace`,
 `perf`, and `raw` (no symbolication):
 
-```
+```bpftrace
 kprobe:ip_output { @[kstack(perf, 3)] = count(); }
 /*
  * Sample output:
@@ -935,7 +1051,7 @@ Returns a kernel stack trace.
 These are implemented using BPF stack maps.
 
 **Examples**
-```
+```bpftrace
 kprobe:ip_output { @[kstack()] = count(); }
 /*
  * Sample output:
@@ -958,7 +1074,7 @@ kprobe:ip_output { @[kstack()] = count(); }
 
 Sampling only three frames from the stack (limit = 3):
 
-```
+```bpftrace
 kprobe:ip_output { @[kstack(3)] = count(); }
 /*
  * Sample output:
@@ -977,7 +1093,7 @@ instruction pointers, which can translate to multiple inlined symbols.
 You can also choose a different output format. Available formats are `bpftrace`,
 `perf`, and `raw` (no symbolication):
 
-```
+```bpftrace
 kprobe:ip_output { @[kstack(perf, 3)] = count(); }
 /*
  * Sample output:
@@ -999,7 +1115,7 @@ There are several [formatting/StackMode options][doc2].
 [doc2]: https://bpftrace.org/docs/release_026/language#stack_mode
 
 **Examples**
-```
+```bpftrace
 kprobe:ip_output { @[kstack()] = count(); }
 /*
  * Sample output:
@@ -1022,7 +1138,7 @@ kprobe:ip_output { @[kstack()] = count(); }
 
 Sampling only three frames from the stack (limit = 3):
 
-```
+```bpftrace
 kprobe:ip_output { @[kstack(3)] = count(); }
 /*
  * Sample output:
@@ -1039,7 +1155,7 @@ symbolized frames might exceed that limit in the output as `limit` refers to
 instruction pointers, which can translate to multiple inlined symbols.
 
 Example using `perf` StackMode:
-```
+```bpftrace
 kprobe:ip_output { @[kstack(perf, 3)] = count(); }
 /*
  * Sample output:
@@ -1064,13 +1180,16 @@ name mapping happens in user-space.
 The `ksym_t` type can be printed with the `%s` format specifier.
 
 **Example**
-```
+```bpftrace
 kprobe:do_nanosleep
 {
   printf("%s\n", ksym(reg("ip")));
 }
 // Prints: do_nanosleep
 ```
+
+Since bpftrace v0.28, if the `show_modules` config variable is set, the name is
+prefixed with its kernel module, e.g. `vmlinux:do_nanosleep`.
 
 ### leader_comm [0.26..]
 Returns the name of the thread group leader.
@@ -1124,7 +1243,7 @@ This buffer can be printed in the canonical string format using the `%s` format
 specifier.
 
 **Example**
-```
+```bpftrace
 kprobe:arp_create {
   $stack_arg0 = *(uint8*)(reg("sp") + 8);
   $stack_arg1 = *(uint8*)(reg("sp") + 16);
@@ -1170,7 +1289,7 @@ Defaults to `boot` if no clock is explicitly requested.
 
 
 **Example**
-```
+```bpftrace
 interval:s:1 {
   $sw_tai1 = nsecs(sw_tai);
   $tai = nsecs(tai);
@@ -1233,7 +1352,7 @@ Returns the offset, in bytes, of a field within a struct. Like the kernel's
 `offsetof` operator, it supports any number of nested fields.
 
 **Example**
-```
+```bpftrace
 struct Foo {
   struct {
     struct {
@@ -1277,7 +1396,7 @@ Error attaching probe: 'kprobe:vfs_read'
 ```
 
 **Example**
-```
+```bpftrace
 kprobe:__x64_sys_getuid /comm == "id"/ {
   override(2<<21);
 }
@@ -1350,7 +1469,7 @@ Get the address of the percpu kernel symbol `name` for CPU `cpu`. When `cpu` is
 omitted, the current CPU is used.
 
 **Examples**
-```
+```bpftrace
 interval:s:1 {
   $proc_cnt = percpu_kaddr("process_counts");
   printf("%d processes are running on CPU %d\n", *$proc_cnt, cpu);
@@ -1362,7 +1481,7 @@ available CPUs. Therefore, it is necessary to perform a NULL-check on the result
 when accessing fields of the pointed structure, otherwise the BPF program will
 be rejected.
 
-```
+```bpftrace
 interval:s:1 {
   $runqueues = (struct rq *)percpu_kaddr("runqueues", 0);
   if ($runqueues != 0) {         // The check is mandatory here
@@ -1386,7 +1505,7 @@ Get the address of the percpu kernel symbol `name` for CPU `cpu`. When `cpu` is
 omitted, the current CPU is used.
 
 **Examples**
-```
+```bpftrace
 interval:s:1 {
   $proc_cnt = percpu_kaddr("process_counts");
   printf("%d processes are running on CPU %d\n", *$proc_cnt, cpu);
@@ -1398,7 +1517,7 @@ available CPUs. Therefore, it is necessary to perform a NULL-check on the result
 when accessing fields of the pointed structure, otherwise the BPF program will
 be rejected.
 
-```
+```bpftrace
 interval:s:1 {
   $runqueues = (struct rq *)percpu_kaddr("runqueues", 0);
   if ($runqueues != 0) {         // The check is mandatory here
@@ -1489,7 +1608,7 @@ map values as the map will be updated before userspace gets the time to dump and
 print it.
 
 **Examples**
-```
+```bpftrace
 interval:s:1 {
   print(123);
   print("abc");
@@ -1502,7 +1621,7 @@ interval:s:1 {
  */
 ```
 
-```
+```bpftrace
 interval:ms:10 { @=hist(rand); }
 interval:s:1 { print(@); exit(); }
 /*
@@ -1522,7 +1641,7 @@ interval:s:1 { print(@); exit(); }
 The printing of maps supports the optional `top` and `div` arguments. `top`
 limits the printing to the top N entries with the highest integer values.
 
-```
+```bpftrace
 BEGIN {
   $i = 11;
   for $elem : 1..$i {
@@ -1543,7 +1662,7 @@ The `div` argument scales the values prior to printing them. Scaling values
 before storing them can result in rounding errors. Consider the following
 program:
 
-```
+```bpftrace
 kprobe:f {
   @[func] += arg0 / 10;
 }
@@ -1556,7 +1675,7 @@ due to the rounding of individual values.
 Changing the earlier `print(@, 2)` call to `print(@, 5, 2)` will take the top 5
 values and scale them by 2:
 
-```
+```bpftrace
 BEGIN {
   $i = 11;
   for $elem : 1..$i {
@@ -1601,7 +1720,7 @@ non-standard ones for `buf` function output can be found below:
 enums defined in the kernel are supported. For example:
 
 **Examples**
-```
+```bpftrace
 enum custom {
   CUSTOM_ENUM = 3,
 };
@@ -1616,7 +1735,7 @@ BEGIN {
 
 Colors are supported too, using standard terminal escape sequences:
 
-```
+```bpftrace
 print("\033[31mRed\t\033[33mYellow\033[0m\n")
 ```
 
@@ -1650,7 +1769,7 @@ non-standard ones can be found below:
 enums defined in the kernel are supported.
 
 **Examples**
-```
+```bpftrace
 enum custom {
   CUSTOM_ENUM = 3,
 };
@@ -1666,7 +1785,7 @@ BEGIN {
 The `%gr` specifier can be used to format GFP (Get Free Pages) flags into
 human-readable strings:
 
-```
+```bpftrace
 tracepoint:kmem:kmalloc {
   printf("GFP flags: %gr\n", args->gfp_flags);
 }
@@ -1680,7 +1799,7 @@ tracepoint:kmem:kmalloc {
 
 Colors are supported too, using standard terminal escape sequences:
 
-```
+```bpftrace
 print("\033[31mRed\t\033[33mYellow\033[0m\n")
 ```
 
@@ -1690,7 +1809,7 @@ Returns the fully expanded name of the current probe.
 - `string probe()`
 - `string probe`
 
-```
+```bpftrace
 fentry:vmlinux:vm_area_free {
   assert(probe() == "fentry:vmlinux:vm_area_free", "Invalid probe!");
 }
@@ -1709,7 +1828,7 @@ Note: `begin` and `end` probes are of type `special`.
 
 For example: `kprobe`, `special`, `tracepoint`.
 
-```
+```bpftrace
 fentry:vmlinux:vm_area_free {
   assert(probetype() == "fentry", "Invalid probe type!");
 }
@@ -1813,7 +1932,7 @@ The signal can either be identified by name, e.g. `SIGSTOP` or by ID, e.g. `19`
 as found in `kill -l`.
 
 **Example**
-```
+```bpftrace
 kprobe:__x64_sys_execve
 /comm == "bash"/ {
   signal(5);
@@ -1850,7 +1969,7 @@ Use `signal_thread` to send to the thread being traced. The signal can either be
 identified by name, e.g. `SIGSTOP` or by ID, e.g. `19` as found in `kill -l`.
 
 **Example**
-```
+```bpftrace
 kprobe:__x64_sys_execve
 /comm == "bash"/ {
   signal(5);
@@ -1871,7 +1990,7 @@ Converts a signal number to its name.
 - `string signal_name(int sig)`
 
 **Example**
-```
+```bpftrace
 #include <signal.h>
 begin {
   assert(signal_name(SIGINT) == "Interrupt", "Invalid signal name!");
@@ -1943,7 +2062,7 @@ Environment variable `BPFTRACE_PERF_RB_PAGES` should be increased in order to
 capture large packets, or else these packets will be dropped.
 
 **Example** (save as `dump.bt`):
-```
+```bpftrace
 fentry:napi_gro_receive {
   $ret = skboutput("receive.pcap", args.skb, args.skb->len, 0);
 }
@@ -2000,7 +2119,7 @@ Environment variable `BPFTRACE_PERF_RB_PAGES` should be increased in order to
 capture large packets, or else these packets will be dropped.
 
 **Example** (save as `dump.bt`):
-```
+```bpftrace
 fentry:napi_gro_receive {
   $ret = skboutput("receive.pcap", args.skb, args.skb.len, 0);
 }
@@ -2049,7 +2168,7 @@ This function returns a `uint64` unique number on success, or 0 if **sk** is
 NULL.
 
 **Example**
-```
+```bpftrace
 fentry:tcp_rcv_established
 {
   $cookie = socket_cookie(args->sk);
@@ -2089,7 +2208,7 @@ This function returns a `uint64` unique number on success, or 0 if **sk** is
 NULL.
 
 **Example**
-```
+```bpftrace
 fentry:tcp_rcv_established
 {
   $cookie = socket_cookie(args->sk);
@@ -2114,7 +2233,25 @@ fentry:tcp_rcv_established
 **Availability**
 Since bpftrace v0.24
 
-### static_assert [0.25..]
+### source_text [0.28..]
+Returns an expression's source text as a string.
+
+- `string source_text(any expression)`
+
+**compile time**
+
+The expression is not evaluated, but macro calls within it are still expanded.
+
+**Example**
+```bpftrace
+BEGIN { print(source_text(1 + 2)); }
+// Prints: 1 + 2
+```
+
+**Availability**
+Since bpftrace v0.28
+
+### static_assert [0.25..0.27]
 Assert something is true or fail the build.
 
 - `void static_assert(bool condition, string msg)`
@@ -2123,6 +2260,34 @@ Assert something is true or fail the build.
 
 **Availability**
 Since bpftrace v0.25
+
+### static_assert [0.28..]
+Assert something is true or fail the build.
+
+- `void static_assert(bool condition)`
+- `void static_assert(bool condition, string msg)`
+
+**compile time**
+
+When no message is supplied, the condition's source text is included in the
+error.
+
+**Example**
+```bpftrace
+BEGIN { static_assert(1 == 2) }
+/*
+ * Sample output:
+ * stdlib/meta.bt:60:5-59: ERROR: Static assertion failed: 1 == 2
+ *     fail("Static assertion failed: %s", source_text(cond));
+ *     ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+ * stdin:1:9-30: ERROR: expanded from
+ * BEGIN { static_assert(1 == 2) }
+ *         ~~~~~~~~~~~~~~~~~~~~~
+ */
+```
+
+**Availability**
+Since bpftrace v0.25. The one-argument form is available since v0.28.
 
 ### str [..0.24]
 Reads a null-terminated string from an address.
@@ -2217,7 +2382,7 @@ This is done asynchronously in userspace when the strerror value is printed,
 hence the returned value can only be used for printing.
 
 **Example**
-```
+```bpftrace
 #include <errno.h>
 BEGIN {
   print(strerror(EPERM));
@@ -2233,7 +2398,7 @@ Converts an error number to its description.
 - `string strerror(int error)`
 
 **Example**
-```
+```bpftrace
 #include <errno.h>
 begin {
   assert(strerror(EPERM) == "Operation not permitted", "Invalid error!");
@@ -2262,7 +2427,7 @@ bpftrace also supports the following format string extensions:
 * `%f` - Microsecond as a decimal number, zero-padded on the left.
 
 **Example**
-```
+```bpftrace
 interval:s:1 {
   printf("%s\n", strftime("%H:%M:%S", nsecs));
 }
@@ -2291,7 +2456,7 @@ bpftrace also supports the following format string extensions:
 * `%f` - Microsecond as a decimal number, zero-padded on the left.
 
 **Example**
-```
+```bpftrace
 interval:s:1 {
   printf("%s\n", strftime("%H:%M:%S", nsecs));
 }
@@ -2341,7 +2506,7 @@ Converts a system call number to its name.
 - `string syscall_name(int nr_syscall)`
 
 **Example**
-```
+```bpftrace
 #include <syscall.h>
 begin {
   assert(syscall_name(__NR_read) == "read", "Invalid syscall name!");
@@ -2365,7 +2530,7 @@ bpftrace and it blocks execution of the processing threads which can lead to
 missed events and delays processing of async events.
 
 **Examples**
-```
+```bpftrace
 interval:s:1 {
   time("%H:%M:%S: ");
   printf("%d\n", @++);
@@ -2408,7 +2573,7 @@ blocking on `sleep`.
 
 `system` supports the same format string and arguments that `printf` does.
 
-```
+```bpftrace
 tracepoint:syscalls:sys_enter_execve {
   system("/bin/grep %s /proc/%d/status", "VmSwap", pid);
 }
@@ -2487,7 +2652,7 @@ type info the type is always assumed to be unsigned.
 
 
 **Example**
-```
+```bpftrace
 uprobe:/bin/bash:readline {
   printf("PS1: %s\n", str(*uaddr("ps1_prompt")));
 }
@@ -2517,7 +2682,7 @@ integer size (1, 2, 4 or 8 bytes) the return type is modified to match the width
 type info the type is always assumed to be unsigned.
 
 **Example**
-```
+```bpftrace
 uprobe:/bin/bash:readline {
   printf("PS1: %s\n", str(*uaddr("ps1_prompt")));
 }
@@ -2588,7 +2753,7 @@ Returns a user-space stack trace.
 These are implemented using BPF stack maps.
 
 **Examples**
-```
+```bpftrace
 kprobe:do_sys_open /comm == "bash"/ { @[ustack()] = count(); }
 /*
  * Sample output:
@@ -2626,7 +2791,7 @@ kprobe:do_sys_open /comm == "bash"/ { @[ustack()] = count(); }
 
 Sampling only three frames from the stack (limit = 3):
 
-```
+```bpftrace
 kprobe:ip_output { @[ustack(3)] = count(); }
 /*
  * Sample output:
@@ -2641,7 +2806,7 @@ kprobe:ip_output { @[ustack(3)] = count(); }
 You can also choose a different output format. Available formats are `bpftrace`,
 `perf`, and `raw` (no symbolication):
 
-```
+```bpftrace
 kprobe:ip_output { @[ustack(perf, 3)] = count(); }
 /*
  * Sample output:
@@ -2664,7 +2829,7 @@ Returns a user-space stack trace.
 These are implemented using BPF stack maps.
 
 **Examples**
-```
+```bpftrace
 kprobe:do_sys_open /comm == "bash"/ { @[ustack()] = count(); }
 /*
  * Sample output:
@@ -2702,7 +2867,7 @@ kprobe:do_sys_open /comm == "bash"/ { @[ustack()] = count(); }
 
 Sampling only three frames from the stack (limit = 3):
 
-```
+```bpftrace
 kprobe:ip_output { @[ustack(3)] = count(); }
 /*
  * Sample output:
@@ -2721,7 +2886,7 @@ instruction pointers, which can translate to multiple inlined symbols.
 You can also choose a different output format. Available formats are `bpftrace`,
 `perf`, and `raw` (no symbolication):
 
-```
+```bpftrace
 kprobe:ip_output { @[ustack(perf, 3)] = count(); }
 /*
  * Sample output:
@@ -2746,7 +2911,7 @@ There are several [formatting/StackMode options][doc3].
 [doc3]: https://bpftrace.org/docs/release_027/language#stack_mode
 
 **Examples**
-```
+```bpftrace
 kprobe:do_sys_open /comm == "bash"/ { @[ustack()] = count(); }
 /*
  * Sample output:
@@ -2784,7 +2949,7 @@ kprobe:do_sys_open /comm == "bash"/ { @[ustack()] = count(); }
 
 Sampling only three frames from the stack (limit = 3):
 
-```
+```bpftrace
 kprobe:ip_output { @[ustack(3)] = count(); }
 /*
  * Sample output:
@@ -2802,7 +2967,7 @@ instruction pointers, which can translate to multiple inlined symbols.
 
 Example using `perf` StackMode:
 
-```
+```bpftrace
 kprobe:ip_output { @[ustack(perf, 3)] = count(); }
 /*
  * Sample output:
@@ -2838,7 +3003,7 @@ attachment. The latter requires `BPFTRACE_CACHE_USER_SYMBOLS` to be set to
 also applies to dynamically loaded symbols.
 
 **Example**
-```
+```bpftrace
 uprobe:/bin/bash:readline
 {
   printf("%s\n", usym(reg("ip")));
@@ -2858,7 +3023,7 @@ the source location. This respects the "--no-warnings" flag and will be silent
 if that is used.
 
 **Example**
-```
+```bpftrace
 BEGIN { warnf("Something kinda bad with args: %d, %s", 10, "arg2"); }
 // Prints: stdin:1:9-67: WARNING: Something kinda bad with args: 10, arg2
 ```
@@ -2882,7 +3047,7 @@ Returns `true` on success, or `false` on failure.
 Only use on user-space memory addresses belonging to the current task. The
 kernel will print a warning to dmesg when this helper is used.
 
-```
+```bpftrace
 tracepoint:syscalls:sys_enter_openat
 /comm == "myapp"/ {
   $new_path = "/tmp/redirected\0";
@@ -2912,7 +3077,7 @@ Calculates the running average of values passed to the function.
 * `avg_t avg(int64 n)`
 
 **Example**
-```
+```bpftrace
 interval:s:1 {
   @x++;
   @y = avg(@x);
@@ -2943,7 +3108,7 @@ shared location might lose updates, as bpftrace does not generate any atomic
 instructions for `++`.
 
 **Examples**
-```
+```bpftrace
 BEGIN {
   @ = count();
   @ = count();
@@ -2953,7 +3118,7 @@ BEGIN {
 }
 ```
 
-```
+```bpftrace
 interval:ms:100 {
   @ = count();
 }
@@ -2974,11 +3139,11 @@ Records values in a logarithmic histogram.
 
 * `hist_t hist(int64 n[, int k])`
 
-Create a log2 histogram of `n` using $2^k$ buckets per power of 2, where
-`0 <= k <= 5`. The default value of `k` is 0.
+Each power of two is split into 2<sup>k</sup> buckets.
+The optional `k` ranges from 0 to 5 and defaults to 0.
 
 **Example**
-```
+```bpftrace
 kretprobe:vfs_read {
   @bytes = hist(retval);
 }
@@ -3010,7 +3175,7 @@ above or equal to `max` are placed in their own buckets, for a total of `M + 2`
 buckets.
 
 **Example**
-```
+```bpftrace
 interval:ms:1 {
   @ = lhist(rand % 10, 0, 10, 1);
 }
@@ -3057,7 +3222,7 @@ int x = std::max(3, 33);  // x contains 33
 ```
 
 In bpftrace:
-```
+```bpftrace
 @x = max(3);
 @x = max(33);
 assert(@x == 33, "Invalid maximum!");
@@ -3088,7 +3253,7 @@ Tracks the count, average, and sum of values.
 `stats` combines the `count`, `avg`, and `sum` calls into one.
 
 **Example**
-```
+```bpftrace
 kprobe:vfs_read {
   @bytes[comm] = stats(arg2);
 }
@@ -3111,7 +3276,7 @@ Individual fields of a `stats_t` map can be accessed synchronously using
 `.count`, `.total`, and `.avg`.
 
 **Examples**
-```
+```bpftrace
 kprobe:vfs_read {
   @bytes[comm] = stats(arg2);
 }
@@ -3123,7 +3288,7 @@ kprobe:vfs_read {
  */
 ```
 
-```
+```bpftrace
 kprobe:vfs_read {
   @bytes[comm] = stats(arg2);
 }
@@ -3152,7 +3317,7 @@ shared location might lose updates, as bpftrace does not generate any implicit
 atomic operations.
 
 **Examples**
-```
+```bpftrace
 BEGIN {
   @ = sum(5);
   @ = sum(6);
@@ -3163,7 +3328,7 @@ BEGIN {
 // Prints: 11
 ```
 
-```
+```bpftrace
 interval:ms:100 {
   @ = sum(5);
 }
@@ -3195,7 +3360,7 @@ shared location might lose updates, as bpftrace does not generate any implicit
 atomic operations.
 
 **Examples**
-```
+```bpftrace
 BEGIN {
   @ = sum(5);
   @ = sum(6);
@@ -3205,7 +3370,7 @@ BEGIN {
 }
 ```
 
-```
+```bpftrace
 interval:ms:100 {
   @ = sum(5);
 }
@@ -3235,7 +3400,7 @@ Create a time series that tracks an integer value. `tseries` records up to
 `interval_ns` is an unsigned integer that specifies the interval duration. Use
 duration suffixes to improve readability:
 
-```
+```bpftrace
 @a = tseries(1, 100ns, 5); // 100 nanoseconds
 @b = tseries(1, 100us, 5); // 100 microseconds
 @c = tseries(1, 100ms, 5); // 100 milliseconds
@@ -3258,7 +3423,7 @@ are aggregated.
   interval.
 
 **Examples**
-```
+```bpftrace
 // Record the minimum of ten random values generated during each 100ms interval.
 i:ms:10 {
   @ = tseries(rand % 10, 100ms, 20, "min");
@@ -3297,7 +3462,7 @@ i:ms:10 {
 
 Example two:
 
-```
+```bpftrace
 // Create a zigzag pattern
 BEGIN {
   @dir = 1;
