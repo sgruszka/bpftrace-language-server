@@ -793,17 +793,22 @@ fn encode_completion_for_user_probes(
     None
 }
 
-pub fn add_empty_line_keywords(items: &mut JsonValue, version: (u16, u16)) {
-    // TODO "config" is only allowed in preamble
+pub fn add_empty_line_keywords(
+    items: &mut JsonValue,
+    version: (u16, u16),
+    can_config: bool,
+    can_import: bool,
+    in_body: bool,
+) {
     let keywords = [
-        ("config", (0, 20)),
-        ("import", (0, 25)),
-        ("macro", (0, 24)),
-        ("let", (0, 24)), // Top-level map declarations.
+        ("config", (0, 20), can_config),
+        ("import", (0, 25), can_import),
+        ("macro", (0, 24), in_body),
+        ("let", (0, 24), in_body), // Top-level map declarations.
     ];
 
-    for (kw, min_version) in keywords {
-        if version < min_version {
+    for (kw, min_version, allowed) in keywords {
+        if !allowed || version < min_version {
             continue;
         }
 
@@ -892,7 +897,12 @@ end {
     let _ = items.push(item);
 }
 
-fn encode_completion_for_new_line(line_str: &str) -> JsonValue {
+fn encode_completion_for_new_line(
+    line_str: &str,
+    can_config: bool,
+    can_import: bool,
+    in_body: bool,
+) -> JsonValue {
     let mut items = JsonValue::new_array();
 
     let line = line_str.trim();
@@ -901,15 +911,16 @@ fn encode_completion_for_new_line(line_str: &str) -> JsonValue {
     if line.starts_with("macro") {
         return encode_no_completion();
     // I.e. let @map = percpuhash()
-    } else if line.starts_with("let") && line.contains("=") {
+    } else if in_body && line.starts_with("let") && line.contains("=") {
         add_map_declarations(&mut items);
     // Do not complete after space or some special symbol/number, only for single word
     } else if line.is_empty() || line.chars().all(|c| c.is_alphabetic()) {
         let version = bpftrace_major_minor_version();
-        bpftrace_probe_providers(&mut items, version);
-        add_empty_line_keywords(&mut items, version);
-
-        if bpftrace_has_property(BpftraceProperty::CaseInsensitive) {
+        if in_body {
+            bpftrace_probe_providers(&mut items, version);
+        }
+        add_empty_line_keywords(&mut items, version, can_config, can_import, in_body);
+        if in_body && bpftrace_has_property(BpftraceProperty::CaseInsensitive) {
             add_small_case_builtins(&mut items);
         }
     }
@@ -975,7 +986,18 @@ fn encode_completion_for_probe_provider(
     None
 }
 
-fn encode_completion_for_line(line_str: &str) -> JsonValue {
+fn encode_completion_for_line(
+    line_str: &str,
+    node: &Node,
+    line_nr: usize,
+    char_nr: usize,
+) -> JsonValue {
+    let in_body = parser::in_script_body(node, line_nr, char_nr);
+    let (can_config, can_import) = parser::preamble_keyword_availability(node, line_nr, char_nr);
+    if !in_body {
+        return encode_completion_for_new_line(line_str, can_config, can_import, in_body);
+    }
+
     let mut providers = vec![
         ("test", None),
         ("bench", None),
@@ -1015,7 +1037,7 @@ fn encode_completion_for_line(line_str: &str) -> JsonValue {
         return data;
     }
 
-    encode_completion_for_new_line(line_str)
+    encode_completion_for_new_line(line_str, can_config, can_import, in_body)
 }
 
 fn encode_completion_for_config_block() -> JsonValue {
@@ -1144,7 +1166,7 @@ pub fn encode_completion(content: JsonValue) -> JsonValue {
         return data;
     }
 
-    if loc == SyntaxLocation::Preamble
+    if matches!(loc, SyntaxLocation::SourceFile | SyntaxLocation::Preamble)
         && parser::is_location_config_block(&node, line_nr, char_nr).is_some()
     {
         log_dbg!(COMPL, "Completion for config block");
@@ -1160,7 +1182,11 @@ pub fn encode_completion(content: JsonValue) -> JsonValue {
         }
     }
 
-    if loc == SyntaxLocation::SourceFile || loc == SyntaxLocation::ProbesList {
+    if loc == SyntaxLocation::SourceFile
+        || loc == SyntaxLocation::ProbesList
+        || (loc == SyntaxLocation::Preamble
+            && parser::is_location_preamble_gap(&node, line_nr, char_nr))
+    {
         let up_to_char = char_nr.saturating_add(1);
         let line_head = if let Some(splited_line) = line_str.split_at_checked(up_to_char) {
             let (head, _tail) = splited_line;
@@ -1170,7 +1196,7 @@ pub fn encode_completion(content: JsonValue) -> JsonValue {
         };
 
         log_dbg!(COMPL, "Complete for line head: '{line_head}'");
-        return encode_completion_for_line(line_head);
+        return encode_completion_for_line(line_head, &node, line_nr, char_nr);
     }
 
     encode_no_completion()
@@ -1661,6 +1687,11 @@ macro add(value) {
         let result = encode_completion(json_content);
         assert!(result["result"]["items"].len() > 0);
 
+        let version = bpftrace_major_minor_version();
+        let items = &result["result"]["items"];
+        assert_eq!(items.members().any(|item| item["label"] == "config"), version >= (0, 20));
+        assert_eq!(items.members().any(|item| item["label"] == "import"), version >= (0, 25));
+
         let prefixes = vec![
             "iter",
             "hardware",
@@ -1673,6 +1704,137 @@ macro add(value) {
             "kretfunc",
         ];
         check_completion_resutls(result, prefixes);
+    }
+
+    #[test]
+    fn test_empty_line_completion_between_config_and_import() {
+        let text = r#"
+config = { stack_mode = raw; }
+
+import "helpers.bt";
+begin {}
+"#;
+        let result = encode_completion(document_content_setup(text, 2, 0));
+        let items = &result["result"]["items"];
+
+        assert_eq!(
+            items.members().any(|item| item["label"] == "import"),
+            bpftrace_major_minor_version() >= (0, 25)
+        );
+        check_completion_resutls_negative(&result, vec!["config", "macro", "let", "kprobe"]);
+    }
+
+    #[test]
+    fn test_empty_line_completion_between_c_definitions_and_import() {
+        let text = r#"
+#define LIMIT 32
+
+import "helpers.bt";
+begin {}
+"#;
+        let result = encode_completion(document_content_setup(text, 2, 0));
+        let items = &result["result"]["items"];
+        let version = bpftrace_major_minor_version();
+
+        assert_eq!(items.members().any(|item| item["label"] == "config"), version >= (0, 20));
+        assert_eq!(items.members().any(|item| item["label"] == "import"), version >= (0, 25));
+        check_completion_resutls_negative(&result, vec!["macro", "let", "kprobe"]);
+    }
+
+    #[test]
+    fn test_empty_line_completion_at_script_section_boundary() {
+        let text = r#"
+#define LIMIT 32
+
+begin {}
+"#;
+        let result = encode_completion(document_content_setup(text, 2, 0));
+        let items = &result["result"]["items"];
+        let version = bpftrace_major_minor_version();
+
+        assert_eq!(items.members().any(|item| item["label"] == "config"), version >= (0, 20));
+        assert_eq!(items.members().any(|item| item["label"] == "import"), version >= (0, 25));
+        assert_eq!(items.members().any(|item| item["label"] == "macro"), version >= (0, 24));
+        assert_eq!(items.members().any(|item| item["label"] == "let"), version >= (0, 24));
+        assert!(items.members().any(|item| item["label"] == "kprobe"));
+    }
+
+    #[test]
+    fn test_empty_line_completion_after_probe() {
+        let text = r#"
+begin {}
+
+end {}
+"#;
+        let result = encode_completion(document_content_setup(text, 2, 0));
+        let items = &result["result"]["items"];
+        let version = bpftrace_major_minor_version();
+
+        assert_eq!(items.members().any(|item| item["label"] == "macro"), version >= (0, 24));
+        assert_eq!(items.members().any(|item| item["label"] == "let"), version >= (0, 24));
+        assert!(items.members().any(|item| item["label"] == "kprobe"));
+        check_completion_resutls_negative(&result, vec!["config", "import"]);
+    }
+
+    #[test]
+    fn test_empty_line_completion_before_c_definitions_end() {
+        let text = r#"
+#define LIMIT 32
+
+#include <stdint.h>
+begin {}
+"#;
+        let result = encode_completion(document_content_setup(text, 2, 0));
+
+        assert!(result["result"]["items"].is_empty());
+    }
+
+    #[test]
+    fn test_empty_line_completion_inside_c_struct() {
+        let text = r#"
+struct Sample {
+  int value;
+
+};
+begin {}
+"#;
+        let result = encode_completion(document_content_setup(text, 3, 0));
+
+        assert!(result["result"]["items"].is_empty());
+    }
+
+    #[test]
+    fn test_empty_line_completion_inside_unfinished_config_before_import() {
+        let text = r#"
+config = {
+  stack_mode = raw;
+
+import "helpers.bt";
+begin {}
+"#;
+        let result = encode_completion(document_content_setup(text, 3, 0));
+
+        assert!(result["result"]["items"].members().any(|item| item["label"] == "max_probes"));
+        check_completion_resutls_negative(
+            &result,
+            vec!["config", "import", "macro", "let", "kprobe"],
+        );
+    }
+
+    #[test]
+    fn test_empty_line_completion_inside_unfinished_config_at_eof() {
+        let text = r#"
+config = {
+  stack_mode = raw;
+
+"#;
+        let result = encode_completion(document_content_setup(text, 3, 0));
+
+        assert!(result["result"]["items"].members().any(|item| item["label"] == "max_probes"));
+        check_completion_resutls_negative(
+            &result,
+            vec!["config", "import", "macro", "let", "kprobe"],
+        );
     }
 
     #[cfg(all(test, feature = "live_system_tests"))]

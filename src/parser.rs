@@ -688,20 +688,37 @@ pub fn is_location_macro_body<'t>(
 }
 
 pub fn is_location_config_block<'t>(
-    preamble_node: &'t Node,
+    node: &Node<'t>,
     line_nr: usize,
     char_nr: usize,
 ) -> Option<Node<'t>> {
-    assert_eq!(preamble_node.kind(), "preamble");
+    let preamble_node = if node.kind() == "preamble" {
+        *node
+    } else {
+        let root = node_to_root(*node);
+        let mut cursor = root.walk();
+        root.named_children(&mut cursor).find(|child| child.kind() == "preamble")?
+    };
 
     let mut cursor = preamble_node.walk();
-    if let Some(config_block) =
-        preamble_node.named_children(&mut cursor).find(|child| child.kind() == "config_block")
+    let config_block =
+        preamble_node.named_children(&mut cursor).find(|child| child.kind() == "config_block")?;
+    let pos = postition_relative_to_node(&config_block, line_nr, char_nr);
+    if pos == Position::Within {
+        return Some(config_block);
+    }
+
+    // Keep config completion in trailing whitespace before a missing closing brace.
+    if pos == Position::After
+        && config_block
+            .child(config_block.child_count().saturating_sub(1))
+            .is_some_and(|last| last.is_missing() && last.kind() == "}")
+        && (config_block.next_sibling().is_none()
+            || postion_before_next_sibling(&config_block, line_nr, char_nr))
+        && (preamble_node.next_sibling().is_none()
+            || postion_before_next_sibling(&preamble_node, line_nr, char_nr))
     {
-        let pos = postition_relative_to_node(&config_block, line_nr, char_nr);
-        if pos == Position::Within {
-            return Some(config_block);
-        }
+        return Some(config_block);
     }
 
     None
@@ -725,41 +742,79 @@ fn pos_within_c_preamble(node: &Node, pos: Point) -> bool {
     })
 }
 
+#[derive(Default)]
+struct ScriptSectionBounds {
+    preamble_end: Point,
+    body_start: Option<Point>,
+    c_end: Point,
+    has_config: bool,
+}
+
 // Stop at the first body item, even if error recovery creates a later preamble.
-fn script_section_bounds(node: &Node) -> (Point, Option<Point>) {
-    let mut preamble_end = Point::new(0, 0);
+fn script_section_bounds(node: &Node) -> ScriptSectionBounds {
+    let mut bounds = ScriptSectionBounds::default();
     let mut cursor = node.walk();
     for child in node.named_children(&mut cursor) {
         match child.kind() {
-            "hashbang" | "preamble" | "config_block" | "import_statement" | "c_preproc"
-            | "c_preproc_block" | "c_struct" | "c_union" | "c_enum" => {
-                preamble_end = child.end_position();
+            "hashbang" | "c_preproc" | "c_preproc_block" | "c_struct" | "c_union" | "c_enum" => {
+                bounds.c_end = child.end_position();
+                bounds.preamble_end = child.end_position();
+            }
+            "config_block" => {
+                bounds.has_config = true;
+                bounds.preamble_end = child.end_position();
+            }
+            "import_statement" => {
+                bounds.preamble_end = child.end_position();
             }
             "action_block" | "macro_definition" | "map_declaration" | "probes_list" | "probe"
             | "action" => {
-                return (preamble_end, Some(child.start_position()));
+                bounds.body_start = Some(child.start_position());
+                break;
             }
-            "ERROR" => {
-                let (end, body_start) = script_section_bounds(&child);
-                preamble_end = preamble_end.max(end);
-                if body_start.is_some() {
-                    return (preamble_end, body_start);
+            "preamble" | "ERROR" => {
+                let inner = script_section_bounds(&child);
+                bounds.preamble_end = bounds.preamble_end.max(inner.preamble_end);
+                bounds.c_end = bounds.c_end.max(inner.c_end);
+                bounds.has_config |= inner.has_config;
+                if inner.body_start.is_some() {
+                    bounds.body_start = inner.body_start;
+                    break;
+                }
+                if child.kind() == "preamble" {
+                    bounds.preamble_end = child.end_position();
                 }
             }
             _ => (),
         }
     }
-    (preamble_end, None)
+    bounds
 }
 
 pub fn in_preamble(node: &Node, line_nr: usize, char_nr: usize) -> bool {
-    let (_, body_start) = script_section_bounds(&node_to_root(*node));
-    body_start.is_none_or(|start| Point::new(line_nr, char_nr) <= start)
+    let bounds = script_section_bounds(&node_to_root(*node));
+    bounds.body_start.is_none_or(|start| Point::new(line_nr, char_nr) <= start)
 }
 
 pub fn in_script_body(node: &Node, line_nr: usize, char_nr: usize) -> bool {
-    let (preamble_end, _) = script_section_bounds(&node_to_root(*node));
-    Point::new(line_nr, char_nr) >= preamble_end
+    let bounds = script_section_bounds(&node_to_root(*node));
+    Point::new(line_nr, char_nr) >= bounds.preamble_end
+}
+
+pub fn preamble_keyword_availability(node: &Node, line_nr: usize, char_nr: usize) -> (bool, bool) {
+    if !in_preamble(node, line_nr, char_nr) {
+        return (false, false);
+    }
+    let bounds = script_section_bounds(&node_to_root(*node));
+    let can_import = Point::new(line_nr, char_nr) >= bounds.c_end;
+    (can_import && !bounds.has_config, can_import)
+}
+
+pub fn is_location_preamble_gap(node: &Node, line_nr: usize, char_nr: usize) -> bool {
+    let mut cursor = node.walk();
+    !node
+        .named_children(&mut cursor)
+        .any(|child| postition_relative_to_node(&child, line_nr, char_nr) == Position::Within)
 }
 
 pub fn is_location_macro_name<'t>(
