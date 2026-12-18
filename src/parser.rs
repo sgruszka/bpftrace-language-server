@@ -719,10 +719,47 @@ fn pos_within_c_preamble(node: &Node, pos: Point) -> bool {
         match child.kind() {
             "preamble" | "ERROR" => pos_within_c_preamble(&child, pos),
             "config_block" | "import_statement" | "map_declaration" | "macro_definition"
-            | "action_block" | "probes_list" | "action" => false,
+            | "action_block" | "probes_list" | "probe" | "action" => false,
             _ => true,
         }
     })
+}
+
+// Stop at the first body item, even if error recovery creates a later preamble.
+fn script_section_bounds(node: &Node) -> (Point, Option<Point>) {
+    let mut preamble_end = Point::new(0, 0);
+    let mut cursor = node.walk();
+    for child in node.named_children(&mut cursor) {
+        match child.kind() {
+            "hashbang" | "preamble" | "config_block" | "import_statement" | "c_preproc"
+            | "c_preproc_block" | "c_struct" | "c_union" | "c_enum" => {
+                preamble_end = child.end_position();
+            }
+            "action_block" | "macro_definition" | "map_declaration" | "probes_list" | "probe"
+            | "action" => {
+                return (preamble_end, Some(child.start_position()));
+            }
+            "ERROR" => {
+                let (end, body_start) = script_section_bounds(&child);
+                preamble_end = preamble_end.max(end);
+                if body_start.is_some() {
+                    return (preamble_end, body_start);
+                }
+            }
+            _ => (),
+        }
+    }
+    (preamble_end, None)
+}
+
+pub fn in_preamble(node: &Node, line_nr: usize, char_nr: usize) -> bool {
+    let (_, body_start) = script_section_bounds(&node_to_root(*node));
+    body_start.is_none_or(|start| Point::new(line_nr, char_nr) <= start)
+}
+
+pub fn in_script_body(node: &Node, line_nr: usize, char_nr: usize) -> bool {
+    let (preamble_end, _) = script_section_bounds(&node_to_root(*node));
+    Point::new(line_nr, char_nr) >= preamble_end
 }
 
 pub fn is_location_macro_name<'t>(
@@ -1630,6 +1667,111 @@ mod tests {
 
     fn setup_syntax_tree(source_code: &str) -> Tree {
         parse(source_code).unwrap()
+    }
+
+    #[test]
+    fn test_script_sections_in_empty_file() {
+        let tree = setup_syntax_tree("");
+        let root = tree.root_node();
+
+        assert!(in_preamble(&root, 0, 0));
+        assert!(in_script_body(&root, 0, 0));
+    }
+
+    #[test]
+    fn test_script_sections_with_preamble_and_body() {
+        let text = r#"
+#include <stdint.h>
+config = { stack_mode = raw; }
+
+begin {}
+"#;
+        let tree = setup_syntax_tree(text);
+        let root = tree.root_node();
+
+        assert!(in_preamble(&root, 0, 0));
+        assert!(!in_script_body(&root, 0, 0));
+        assert!(in_preamble(&root, 2, 12));
+        assert!(!in_script_body(&root, 2, 12));
+        assert!(in_preamble(&root, 3, 0));
+        assert!(in_script_body(&root, 3, 0));
+        assert!(!in_preamble(&root, 4, 6));
+        assert!(in_script_body(&root, 4, 6));
+    }
+
+    #[test]
+    fn test_script_sections_at_shared_boundary() {
+        let text = r#"
+config = {}begin {}
+"#;
+        let tree = setup_syntax_tree(text);
+        let root = tree.root_node();
+        let preamble = root.named_child(0).unwrap();
+        let body = root.named_child(1).unwrap();
+        let pos = preamble.end_position();
+
+        assert_eq!(pos, body.start_position());
+        assert!(in_preamble(&body, pos.row, pos.column));
+        assert!(in_script_body(&body, pos.row, pos.column));
+    }
+
+    #[test]
+    fn test_script_sections_with_only_preamble() {
+        let text = r#"
+#define LIMIT 32
+"#;
+        let tree = setup_syntax_tree(text);
+        let root = tree.root_node();
+
+        assert!(in_preamble(&root, 1, 8));
+        assert!(!in_script_body(&root, 1, 8));
+        assert!(in_preamble(&root, 2, 0));
+        assert!(in_script_body(&root, 2, 0));
+    }
+
+    #[test]
+    fn test_script_sections_with_only_body() {
+        let text = r#"
+begin {}
+"#;
+        let tree = setup_syntax_tree(text);
+        let root = tree.root_node();
+
+        assert!(in_preamble(&root, 1, 0));
+        assert!(in_script_body(&root, 1, 0));
+        assert!(!in_preamble(&root, 1, 6));
+        assert!(in_script_body(&root, 1, 6));
+    }
+
+    #[test]
+    fn test_script_sections_with_recovered_preamble_after_probe() {
+        let text = r#"
+begin {}
+#include <stdint.h>
+begin {}
+"#;
+        let tree = setup_syntax_tree(text);
+        let (loc, preamble) = find_syntax_location(text, &tree, 2, 4);
+
+        assert_eq!(loc, SyntaxLocation::Preamble);
+        assert!(!in_preamble(&preamble, 2, 4));
+        assert!(in_script_body(&preamble, 2, 4));
+    }
+
+    #[test]
+    fn test_script_sections_with_incomplete_probe_before_preamble() {
+        let text = r#"
+begin
+#include <a.h>
+end {}
+"#;
+        let tree = setup_syntax_tree(text);
+        let (loc, preamble) = find_syntax_location(text, &tree, 2, 4);
+
+        assert_eq!(loc, SyntaxLocation::Preamble);
+        assert!(!in_preamble(&preamble, 2, 4));
+        assert!(in_script_body(&preamble, 2, 4));
+        assert!(!within_c_preamble(&preamble, 2, 4));
     }
 
     #[test]
