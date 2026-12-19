@@ -708,7 +708,7 @@ pub fn is_location_macro_body<'t>(
     None
 }
 
-pub fn within_c_preamble(node: &Node, line_nr: usize, char_nr: usize) -> bool {
+pub fn in_c_preamble(node: &Node, line_nr: usize, char_nr: usize) -> bool {
     let bounds = script_section_bounds(&node_to_root(*node));
     let end = bounds.config_import_start.or(bounds.body_start);
     end.is_none_or(|end| Point::new(line_nr, char_nr) <= end)
@@ -1813,7 +1813,7 @@ end {}
         assert_eq!(loc, SyntaxLocation::SourceFile);
         assert!(!in_preamble(&root, 2, 4));
         assert!(in_script_body(&root, 2, 4));
-        assert!(!within_c_preamble(&root, 2, 4));
+        assert!(!in_c_preamble(&root, 2, 4));
     }
 
     #[test]

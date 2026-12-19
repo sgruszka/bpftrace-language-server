@@ -993,7 +993,7 @@ fn encode_completion_for_line(
 ) -> JsonValue {
     let (can_config, can_import) = parser::preamble_keyword_availability(node, line_nr, char_nr);
     let compl = ScriptCompletion {
-        c_def: parser::within_c_preamble(node, line_nr, char_nr),
+        c_def: parser::in_c_preamble(node, line_nr, char_nr),
         config: can_config,
         import: can_import,
         in_body: parser::in_script_body(node, line_nr, char_nr),
@@ -1176,7 +1176,7 @@ pub fn encode_completion(content: JsonValue) -> JsonValue {
     }
 
     if matches!(loc, SyntaxLocation::SourceFile | SyntaxLocation::CDefinition)
-        && parser::within_c_preamble(&node, line_nr, char_nr)
+        && parser::in_c_preamble(&node, line_nr, char_nr)
     {
         log_dbg!(COMPL, "Completion for C preproc: {line_str}");
         if let Some(compl) = encode_completion_for_c_preproc(line_str, line_nr, char_nr) {
