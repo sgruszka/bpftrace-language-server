@@ -787,12 +787,18 @@ pub fn preamble_keyword_availability(node: &Node, line_nr: usize, char_nr: usize
     (can_import && !bounds.has_config, can_import)
 }
 
-pub fn is_location_preamble_item(node: &Node, line_nr: usize, char_nr: usize) -> bool {
+pub fn is_location_preamble_item(node: &Node, text: &str, line_nr: usize, char_nr: usize) -> bool {
     let Some(found) = position_to_node(node, line_nr, char_nr) else {
         return false;
     };
     std::iter::successors(Some(found), Node::parent).any(|child| {
+        // A partially typed keyword can become an ERROR child of the preamble.
+        let keyword_prefix = child.is_error()
+            && child
+                .utf8_text(text.as_bytes())
+                .is_ok_and(|s| !s.is_empty() && s.bytes().all(|c| c.is_ascii_alphabetic()));
         child.is_named()
+            && !keyword_prefix
             && child.parent().is_some_and(|parent| parent.kind() == "preamble")
             && postition_relative_to_node(&child, line_nr, char_nr) == Position::Within
     })

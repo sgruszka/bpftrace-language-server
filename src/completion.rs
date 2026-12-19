@@ -1186,7 +1186,7 @@ pub fn encode_completion(content: JsonValue) -> JsonValue {
 
     if loc == SyntaxLocation::ProbesList
         || (loc == SyntaxLocation::SourceFile
-            && !parser::is_location_preamble_item(&node, line_nr, char_nr))
+            && !parser::is_location_preamble_item(&node, text, line_nr, char_nr))
     {
         let up_to_char = char_nr.saturating_add(1);
         let line_head = if let Some(splited_line) = line_str.split_at_checked(up_to_char) {
@@ -1894,6 +1894,34 @@ begin {}
         let result = encode_completion(document_content_setup(text, 1, 3));
 
         check_completion_resutls(result, vec!["struct"]);
+    }
+
+    #[test]
+    fn test_enum_completion_between_define_and_config() {
+        let text = r#"
+#define MY_MACRO 1
+e
+config = { stack_mode = bpftrace; }
+begin {}
+"#;
+        let result = encode_completion(document_content_setup(text, 2, 1));
+
+        check_completion_resutls(result, vec!["enum"]);
+    }
+
+    #[test]
+    fn test_completion_inside_recovered_config_before_import() {
+        let text = r#"
+#define LIMIT 32
+config = {
+  m
+
+import "helpers.bt";
+begin {}
+"#;
+        let result = encode_completion(document_content_setup(text, 3, 3));
+
+        assert!(result["result"]["items"].is_empty());
     }
 
     #[test]
