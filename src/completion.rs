@@ -793,18 +793,22 @@ fn encode_completion_for_user_probes(
     None
 }
 
-pub fn add_empty_line_keywords(
-    items: &mut JsonValue,
-    version: (u16, u16),
-    can_config: bool,
-    can_import: bool,
+struct ScriptCompletion {
+    c_def: bool,
+    config: bool,
+    import: bool,
     in_body: bool,
-) {
+}
+
+fn add_empty_line_keywords(items: &mut JsonValue, version: (u16, u16), compl: &ScriptCompletion) {
     let keywords = [
-        ("config", (0, 20), can_config),
-        ("import", (0, 25), can_import),
-        ("macro", (0, 24), in_body),
-        ("let", (0, 24), in_body), // Top-level map declarations.
+        ("struct", (0, 0), compl.c_def),
+        ("union", (0, 0), compl.c_def),
+        ("enum", (0, 0), compl.c_def),
+        ("config", (0, 20), compl.config),
+        ("import", (0, 25), compl.import),
+        ("macro", (0, 24), compl.in_body),
+        ("let", (0, 24), compl.in_body), // Top-level map declarations.
     ];
 
     for (kw, min_version, allowed) in keywords {
@@ -897,12 +901,7 @@ end {
     let _ = items.push(item);
 }
 
-fn encode_completion_for_new_line(
-    line_str: &str,
-    can_config: bool,
-    can_import: bool,
-    in_body: bool,
-) -> JsonValue {
+fn encode_completion_for_new_line(line_str: &str, compl: &ScriptCompletion) -> JsonValue {
     let mut items = JsonValue::new_array();
 
     let line = line_str.trim();
@@ -911,16 +910,16 @@ fn encode_completion_for_new_line(
     if line.starts_with("macro") {
         return encode_no_completion();
     // I.e. let @map = percpuhash()
-    } else if in_body && line.starts_with("let") && line.contains("=") {
+    } else if compl.in_body && line.starts_with("let") && line.contains("=") {
         add_map_declarations(&mut items);
     // Do not complete after space or some special symbol/number, only for single word
     } else if line.is_empty() || line.chars().all(|c| c.is_alphabetic()) {
         let version = bpftrace_major_minor_version();
-        if in_body {
+        if compl.in_body {
             bpftrace_probe_providers(&mut items, version);
         }
-        add_empty_line_keywords(&mut items, version, can_config, can_import, in_body);
-        if in_body && bpftrace_has_property(BpftraceProperty::CaseInsensitive) {
+        add_empty_line_keywords(&mut items, version, compl);
+        if compl.in_body && bpftrace_has_property(BpftraceProperty::CaseInsensitive) {
             add_small_case_builtins(&mut items);
         }
     }
@@ -992,10 +991,15 @@ fn encode_completion_for_line(
     line_nr: usize,
     char_nr: usize,
 ) -> JsonValue {
-    let in_body = parser::in_script_body(node, line_nr, char_nr);
     let (can_config, can_import) = parser::preamble_keyword_availability(node, line_nr, char_nr);
-    if !in_body {
-        return encode_completion_for_new_line(line_str, can_config, can_import, in_body);
+    let compl = ScriptCompletion {
+        c_def: parser::within_c_preamble(node, line_nr, char_nr),
+        config: can_config,
+        import: can_import,
+        in_body: parser::in_script_body(node, line_nr, char_nr),
+    };
+    if !compl.in_body {
+        return encode_completion_for_new_line(line_str, &compl);
     }
 
     let mut providers = vec![
@@ -1037,7 +1041,7 @@ fn encode_completion_for_line(
         return data;
     }
 
-    encode_completion_for_new_line(line_str, can_config, can_import, in_body)
+    encode_completion_for_new_line(line_str, &compl)
 }
 
 fn encode_completion_for_config_block() -> JsonValue {
@@ -1771,6 +1775,9 @@ macro add(value) {
         assert_eq!(items.members().any(|item| item["label"] == "import"), version >= (0, 25));
 
         let prefixes = vec![
+            "struct",
+            "union",
+            "enum",
             "iter",
             "hardware",
             "tracepoint",
@@ -1799,7 +1806,10 @@ begin {}
             items.members().any(|item| item["label"] == "import"),
             bpftrace_major_minor_version() >= (0, 25)
         );
-        check_completion_resutls_negative(&result, vec!["config", "macro", "let", "kprobe"]);
+        check_completion_resutls_negative(
+            &result,
+            vec!["config", "macro", "let", "kprobe", "struct", "union", "enum"],
+        );
     }
 
     #[test]
@@ -1817,6 +1827,7 @@ begin {}
         assert_eq!(items.members().any(|item| item["label"] == "config"), version >= (0, 20));
         assert_eq!(items.members().any(|item| item["label"] == "import"), version >= (0, 25));
         check_completion_resutls_negative(&result, vec!["macro", "let", "kprobe"]);
+        check_completion_resutls(result, vec!["struct", "union", "enum"]);
     }
 
     #[test]
@@ -1835,6 +1846,7 @@ begin {}
         assert_eq!(items.members().any(|item| item["label"] == "macro"), version >= (0, 24));
         assert_eq!(items.members().any(|item| item["label"] == "let"), version >= (0, 24));
         assert!(items.members().any(|item| item["label"] == "kprobe"));
+        check_completion_resutls(result, vec!["struct", "union", "enum"]);
     }
 
     #[test]
@@ -1851,7 +1863,10 @@ end {}
         assert_eq!(items.members().any(|item| item["label"] == "macro"), version >= (0, 24));
         assert_eq!(items.members().any(|item| item["label"] == "let"), version >= (0, 24));
         assert!(items.members().any(|item| item["label"] == "kprobe"));
-        check_completion_resutls_negative(&result, vec!["config", "import"]);
+        check_completion_resutls_negative(
+            &result,
+            vec!["config", "import", "struct", "union", "enum"],
+        );
     }
 
     #[test]
@@ -1864,7 +1879,33 @@ begin {}
 "#;
         let result = encode_completion(document_content_setup(text, 2, 0));
 
-        assert!(result["result"]["items"].is_empty());
+        let labels: Vec<_> =
+            result["result"]["items"].members().filter_map(|item| item["label"].as_str()).collect();
+        assert_eq!(labels, ["struct", "union", "enum"]);
+    }
+
+    #[test]
+    fn test_c_definition_completion_for_prefix_before_config() {
+        let text = r#"
+str
+config = { stack_mode = raw; }
+begin {}
+"#;
+        let result = encode_completion(document_content_setup(text, 1, 3));
+
+        check_completion_resutls(result, vec!["struct"]);
+    }
+
+    #[test]
+    fn test_empty_line_completion_after_import() {
+        let text = r#"
+import "helpers.bt";
+
+begin {}
+"#;
+        let result = encode_completion(document_content_setup(text, 2, 0));
+
+        check_completion_resutls_negative(&result, vec!["struct", "union", "enum"]);
     }
 
     #[test]
