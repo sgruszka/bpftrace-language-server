@@ -49,6 +49,9 @@ static BPFTRACE_PARSER: LazyLock<BpftraceParser> = LazyLock::new(|| {
                 (macro_definition) @macro_definition
                 (map_declaration) @map_declaration
                 (config_block) @config_block
+                (c_struct) @c_struct
+                (c_union) @c_union
+                (c_enum) @c_enum
             ]
             "#,
         ),
@@ -84,6 +87,7 @@ pub enum SyntaxLocation {
     Action,
     MacroDefinition,
     MapDeclaration,
+    CDefinition,
 }
 
 #[derive(PartialEq)]
@@ -134,6 +138,9 @@ fn node_to_syntax_location(node: &Node) -> SyntaxLocation {
         "action" => SyntaxLocation::Action,
         "macro_definition" => SyntaxLocation::MacroDefinition,
         "map_declaration" => SyntaxLocation::MapDeclaration,
+        "c_struct" => SyntaxLocation::CDefinition,
+        "c_union" => SyntaxLocation::CDefinition,
+        "c_enum" => SyntaxLocation::CDefinition,
         _ => SyntaxLocation::SourceFile,
     }
 }
