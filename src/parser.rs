@@ -138,6 +138,28 @@ fn node_to_syntax_location(node: &Node) -> SyntaxLocation {
     }
 }
 
+// Preserve the previous syntax location in trailing whitespace when parsing
+// an incomplete construct
+fn recover_incomplete_node(node: Node, line_nr: usize, char_nr: usize) -> Option<Node> {
+    // The last capture may be a comment or string inside an incomplete node.
+    // Walk up to the nearest enclosing syntax location with a missing token.
+    std::iter::successors(Some(node), Node::parent).find(|node| {
+        if node_to_syntax_location(node) == SyntaxLocation::SourceFile || !node.has_error() {
+            return false;
+        }
+
+        // A macro's closing brace belongs to its body block.
+        let body = node.child_by_field_name("body").unwrap_or(*node);
+        let last = body.child(body.child_count().saturating_sub(1));
+
+        last.is_some_and(|last| last.is_missing())
+            && std::iter::successors(Some(*node), Node::parent).all(|parent| {
+                parent.next_sibling().is_none()
+                    || postion_before_next_sibling(&parent, line_nr, char_nr)
+            })
+    })
+}
+
 pub fn find_syntax_location<'t>(
     text: &str,
     tree: &'t Tree,
@@ -171,34 +193,14 @@ pub fn find_syntax_location<'t>(
         }
     }
 
-    if ret.0 != SyntaxLocation::SourceFile || current_node.is_none() {
-        return ret;
-    }
-
-    // Keep the previous syntax location in trailing whitespace if there is a missing token
-    // at the node's end.
-    let node = current_node.unwrap();
-    // The last capture inside an unfinished config block can be a comment or string.
-    let node = std::iter::successors(Some(node), Node::parent)
-        .find(|node| node.kind() == "config_block")
-        .unwrap_or(node);
-    let preamble = node.parent().filter(|parent| parent.kind() == "preamble");
-    if (node.next_sibling().is_none() || postion_before_next_sibling(&node, line_nr, char_nr))
-        && preamble.is_none_or(|parent| {
-            parent.next_sibling().is_none()
-                || postion_before_next_sibling(&parent, line_nr, char_nr)
-        })
-        && node.has_error()
+    if ret.0 == SyntaxLocation::SourceFile
+        && let Some(node) = current_node
+        && let Some(node) = recover_incomplete_node(node, line_nr, char_nr)
     {
-        let right_child_idx = node.child_count().saturating_sub(1);
-        if let Some(right_child) = node.child(right_child_idx)
-            && right_child.is_missing()
-        {
-            return (node_to_syntax_location(&node), node);
-        }
+        return (node_to_syntax_location(&node), node);
     }
 
-    (SyntaxLocation::SourceFile, tree.root_node())
+    ret
 }
 
 fn position_to_node<'t>(main_node: &Node<'t>, line_nr: usize, char_nr: usize) -> Option<Node<'t>> {
@@ -689,7 +691,10 @@ pub fn is_location_macro_body<'t>(
     let block_node = macro_node.child_by_field_name("body")?;
 
     let pos = postition_relative_to_node(&block_node, line_nr, char_nr);
-    if pos == Position::Within {
+    if pos == Position::Within
+        || (pos == Position::After
+            && recover_incomplete_node(*macro_node, line_nr, char_nr) == Some(*macro_node))
+    {
         return Some(block_node);
     }
 
@@ -1895,6 +1900,33 @@ tracepoint:syscalls:sys_enter_openat {
 
         let ret = find_syntax_location(text, &tree, 0, text.len() - 1);
         assert_eq!(ret.0, SyntaxLocation::Action);
+    }
+
+    #[test]
+    fn test_unfinished_predicate_after_string() {
+        let text = r#"
+kprobe:vfs_read /comm == "foo"
+
+{ print(1); }
+"#;
+        let tree = setup_syntax_tree(text);
+
+        let (loc, predicate) = find_syntax_location(text, &tree, 2, 0);
+        assert_eq!(loc, SyntaxLocation::Predicate);
+        assert_eq!(predicate.kind(), "predicate");
+    }
+
+    #[test]
+    fn test_unfinished_map_declaration_after_comment() {
+        let text = r#"
+let @m = hash(1024) // comment
+
+"#;
+        let tree = setup_syntax_tree(text);
+
+        let (loc, map_decl) = find_syntax_location(text, &tree, 2, 0);
+        assert_eq!(loc, SyntaxLocation::MapDeclaration);
+        assert_eq!(map_decl.kind(), "map_declaration");
     }
 
     #[test]

@@ -1878,6 +1878,33 @@ config = {
         assert!(result["result"]["items"].members().any(|item| item["label"] == "max_probes"));
     }
 
+    #[test]
+    fn test_empty_line_completion_after_comment_in_unfinished_action() {
+        let text = r#"
+begin {
+  $x = 1;
+  // comment
+
+"#;
+        let result = encode_completion(document_content_setup(text, 4, 0));
+
+        assert!(result["result"]["items"].members().any(|item| item["label"] == "print"));
+        check_completion_resutls_negative(&result, vec!["kprobe"]);
+    }
+
+    #[test]
+    fn test_empty_line_completion_after_string_in_unfinished_macro() {
+        let text = r#"
+macro foo(value) {
+  print("hello");
+
+"#;
+        let result = encode_completion(document_content_setup(text, 3, 0));
+
+        assert!(result["result"]["items"].members().any(|item| item["label"] == "value"));
+        check_completion_resutls_negative(&result, vec!["kprobe"]);
+    }
+
     #[cfg(all(test, feature = "live_system_tests"))]
     #[test]
     fn test_probes_completion_for_vmlinux() {
