@@ -1171,7 +1171,9 @@ pub fn encode_completion(content: JsonValue) -> JsonValue {
         return encode_completion_for_config_block();
     }
 
-    if loc == SyntaxLocation::SourceFile && parser::within_c_preamble(&node, line_nr, char_nr) {
+    if matches!(loc, SyntaxLocation::SourceFile | SyntaxLocation::CDefinition)
+        && parser::within_c_preamble(&node, line_nr, char_nr)
+    {
         log_dbg!(COMPL, "Completion for C preproc: {line_str}");
         if let Some(compl) = encode_completion_for_c_preproc(line_str, line_nr, char_nr) {
             return compl;
@@ -1435,6 +1437,54 @@ begin {}
 
         assert_eq!(items.len(), 1);
         assert!(item["textEdit"].is_null());
+    }
+
+    #[test]
+    fn test_preprocessor_completion_inside_c_struct() {
+        let text = r#"
+struct Sample {
+#if
+  int value;
+};
+begin {}
+"#;
+        let result = encode_completion(document_content_setup(text, 2, 3));
+        let labels: Vec<_> =
+            result["result"]["items"].members().filter_map(|item| item["label"].as_str()).collect();
+
+        assert_eq!(labels, ["#if", "#ifdef", "#ifndef"]);
+    }
+
+    #[test]
+    fn test_preprocessor_completion_inside_c_union() {
+        let text = r#"
+union Sample {
+#inc
+  int value;
+};
+begin {}
+"#;
+        let result = encode_completion(document_content_setup(text, 2, 4));
+        let labels: Vec<_> =
+            result["result"]["items"].members().filter_map(|item| item["label"].as_str()).collect();
+
+        assert_eq!(labels, ["#include"]);
+    }
+
+    #[test]
+    fn test_preprocessor_completion_inside_c_enum() {
+        let text = r#"
+enum Sample {
+#def
+  SAMPLE,
+};
+begin {}
+"#;
+        let result = encode_completion(document_content_setup(text, 2, 4));
+        let labels: Vec<_> =
+            result["result"]["items"].members().filter_map(|item| item["label"].as_str()).collect();
+
+        assert_eq!(labels, ["#define"]);
     }
 
     #[test]
