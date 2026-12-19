@@ -1455,6 +1455,39 @@ begin {}
     }
 
     #[test]
+    fn test_preprocessor_completion_after_incomplete_config() {
+        let text = r#"
+config = {
+  // unstable_dw_ustack = warn;
+  max_bpf_progs = 1024;
+  show_debug_info
+}
+
+  #
+
+tracepoint:kmem:kfree,
+tracepoint:kmem:kmalloc {
+  @ = count()
+}
+"#;
+        let result = encode_completion(document_content_setup(text, 7, 3));
+
+        assert!(result["result"]["items"].is_empty());
+    }
+
+    #[test]
+    fn test_preprocessor_completion_after_incomplete_import() {
+        let text = r#"
+import
+#
+begin {}
+"#;
+        let result = encode_completion(document_content_setup(text, 2, 1));
+
+        assert!(result["result"]["items"].is_empty());
+    }
+
+    #[test]
     fn test_preprocessor_completion_after_probe() {
         let text = r#"
 begin {}

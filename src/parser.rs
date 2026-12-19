@@ -743,7 +743,7 @@ struct ScriptSectionBounds {
 fn script_section_bounds(node: &Node) -> ScriptSectionBounds {
     let mut bounds = ScriptSectionBounds::default();
     let mut cursor = node.walk();
-    for child in node.named_children(&mut cursor) {
+    for child in node.children(&mut cursor) {
         match child.kind() {
             "hashbang" | "c_preproc" | "c_preproc_block" | "c_struct" | "c_union" | "c_enum" => {
                 bounds.c_end = child.end_position();
@@ -753,6 +753,10 @@ fn script_section_bounds(node: &Node) -> ScriptSectionBounds {
                 bounds.has_config |= child.kind() == "config_block";
                 bounds.config_import_start.get_or_insert(child.start_position());
                 bounds.preamble_end = child.end_position();
+            }
+            // Error recovery can leave only the config or import keyword.
+            "config" | "import" => {
+                bounds.config_import_start.get_or_insert(child.start_position());
             }
             "action_block" | "macro_definition" | "map_declaration" | "probes_list" | "probe"
             | "action" => {
