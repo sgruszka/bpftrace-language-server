@@ -48,7 +48,7 @@ static BPFTRACE_PARSER: LazyLock<BpftraceParser> = LazyLock::new(|| {
                 (string_literal) @string_literal
                 (macro_definition) @macro_definition
                 (map_declaration) @map_declaration
-                (preamble) @preamble
+                (config_block) @config_block
             ]
             "#,
         ),
@@ -78,7 +78,7 @@ pub fn parse(text: &str) -> Option<Tree> {
 pub enum SyntaxLocation {
     SourceFile,
     Comment,
-    Preamble,
+    ConfigBlock,
     ProbesList,
     Predicate,
     Action,
@@ -128,7 +128,7 @@ fn node_to_syntax_location(node: &Node) -> SyntaxLocation {
         "block_comment" => SyntaxLocation::Comment,
         "line_comment" => SyntaxLocation::Comment,
         "string_literal" => SyntaxLocation::Comment, // For completion purpose this is equivalent
-        "preamble" => SyntaxLocation::Preamble,
+        "config_block" => SyntaxLocation::ConfigBlock,
         "probes_list" => SyntaxLocation::ProbesList,
         "predicate" => SyntaxLocation::Predicate,
         "action" => SyntaxLocation::Action,
@@ -178,7 +178,16 @@ pub fn find_syntax_location<'t>(
     // Keep the previous syntax location in trailing whitespace if there is a missing token
     // at the node's end.
     let node = current_node.unwrap();
+    // The last capture inside an unfinished config block can be a comment or string.
+    let node = std::iter::successors(Some(node), Node::parent)
+        .find(|node| node.kind() == "config_block")
+        .unwrap_or(node);
+    let preamble = node.parent().filter(|parent| parent.kind() == "preamble");
     if (node.next_sibling().is_none() || postion_before_next_sibling(&node, line_nr, char_nr))
+        && preamble.is_none_or(|parent| {
+            parent.next_sibling().is_none()
+                || postion_before_next_sibling(&parent, line_nr, char_nr)
+        })
         && node.has_error()
     {
         let right_child_idx = node.child_count().saturating_sub(1);
@@ -687,43 +696,6 @@ pub fn is_location_macro_body<'t>(
     None
 }
 
-pub fn is_location_config_block<'t>(
-    node: &Node<'t>,
-    line_nr: usize,
-    char_nr: usize,
-) -> Option<Node<'t>> {
-    let preamble_node = if node.kind() == "preamble" {
-        *node
-    } else {
-        let root = node_to_root(*node);
-        let mut cursor = root.walk();
-        root.named_children(&mut cursor).find(|child| child.kind() == "preamble")?
-    };
-
-    let mut cursor = preamble_node.walk();
-    let config_block =
-        preamble_node.named_children(&mut cursor).find(|child| child.kind() == "config_block")?;
-    let pos = postition_relative_to_node(&config_block, line_nr, char_nr);
-    if pos == Position::Within {
-        return Some(config_block);
-    }
-
-    // Keep config completion in trailing whitespace before a missing closing brace.
-    if pos == Position::After
-        && config_block
-            .child(config_block.child_count().saturating_sub(1))
-            .is_some_and(|last| last.is_missing() && last.kind() == "}")
-        && (config_block.next_sibling().is_none()
-            || postion_before_next_sibling(&config_block, line_nr, char_nr))
-        && (preamble_node.next_sibling().is_none()
-            || postion_before_next_sibling(&preamble_node, line_nr, char_nr))
-    {
-        return Some(config_block);
-    }
-
-    None
-}
-
 pub fn within_c_preamble(node: &Node, line_nr: usize, char_nr: usize) -> bool {
     let bounds = script_section_bounds(&node_to_root(*node));
     let end = bounds.config_import_start.or(bounds.body_start);
@@ -803,11 +775,15 @@ pub fn preamble_keyword_availability(node: &Node, line_nr: usize, char_nr: usize
     (can_import && !bounds.has_config, can_import)
 }
 
-pub fn is_location_preamble_gap(node: &Node, line_nr: usize, char_nr: usize) -> bool {
-    let mut cursor = node.walk();
-    !node
-        .named_children(&mut cursor)
-        .any(|child| postition_relative_to_node(&child, line_nr, char_nr) == Position::Within)
+pub fn is_location_preamble_item(node: &Node, line_nr: usize, char_nr: usize) -> bool {
+    let Some(found) = position_to_node(node, line_nr, char_nr) else {
+        return false;
+    };
+    std::iter::successors(Some(found), Node::parent).any(|child| {
+        child.is_named()
+            && child.parent().is_some_and(|parent| parent.kind() == "preamble")
+            && postition_relative_to_node(&child, line_nr, char_nr) == Position::Within
+    })
 }
 
 pub fn is_location_macro_name<'t>(
@@ -1799,11 +1775,11 @@ begin {}
 begin {}
 "#;
         let tree = setup_syntax_tree(text);
-        let (loc, preamble) = find_syntax_location(text, &tree, 2, 4);
+        let (loc, root) = find_syntax_location(text, &tree, 2, 4);
 
-        assert_eq!(loc, SyntaxLocation::Preamble);
-        assert!(!in_preamble(&preamble, 2, 4));
-        assert!(in_script_body(&preamble, 2, 4));
+        assert_eq!(loc, SyntaxLocation::SourceFile);
+        assert!(!in_preamble(&root, 2, 4));
+        assert!(in_script_body(&root, 2, 4));
     }
 
     #[test]
@@ -1814,12 +1790,12 @@ begin
 end {}
 "#;
         let tree = setup_syntax_tree(text);
-        let (loc, preamble) = find_syntax_location(text, &tree, 2, 4);
+        let (loc, root) = find_syntax_location(text, &tree, 2, 4);
 
-        assert_eq!(loc, SyntaxLocation::Preamble);
-        assert!(!in_preamble(&preamble, 2, 4));
-        assert!(in_script_body(&preamble, 2, 4));
-        assert!(!within_c_preamble(&preamble, 2, 4));
+        assert_eq!(loc, SyntaxLocation::SourceFile);
+        assert!(!in_preamble(&root, 2, 4));
+        assert!(in_script_body(&root, 2, 4));
+        assert!(!within_c_preamble(&root, 2, 4));
     }
 
     #[test]

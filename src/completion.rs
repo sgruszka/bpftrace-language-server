@@ -1166,26 +1166,21 @@ pub fn encode_completion(content: JsonValue) -> JsonValue {
         return data;
     }
 
-    if matches!(loc, SyntaxLocation::SourceFile | SyntaxLocation::Preamble)
-        && parser::is_location_config_block(&node, line_nr, char_nr).is_some()
-    {
+    if loc == SyntaxLocation::ConfigBlock {
         log_dbg!(COMPL, "Completion for config block");
         return encode_completion_for_config_block();
     }
 
-    if (loc == SyntaxLocation::SourceFile || loc == SyntaxLocation::Preamble)
-        && parser::within_c_preamble(&node, line_nr, char_nr)
-    {
+    if loc == SyntaxLocation::SourceFile && parser::within_c_preamble(&node, line_nr, char_nr) {
         log_dbg!(COMPL, "Completion for C preproc: {line_str}");
         if let Some(compl) = encode_completion_for_c_preproc(line_str, line_nr, char_nr) {
             return compl;
         }
     }
 
-    if loc == SyntaxLocation::SourceFile
-        || loc == SyntaxLocation::ProbesList
-        || (loc == SyntaxLocation::Preamble
-            && parser::is_location_preamble_gap(&node, line_nr, char_nr))
+    if loc == SyntaxLocation::ProbesList
+        || (loc == SyntaxLocation::SourceFile
+            && !parser::is_location_preamble_item(&node, line_nr, char_nr))
     {
         let up_to_char = char_nr.saturating_add(1);
         let line_head = if let Some(splited_line) = line_str.split_at_checked(up_to_char) {
@@ -1868,6 +1863,19 @@ config = {
             &result,
             vec!["config", "import", "macro", "let", "kprobe"],
         );
+    }
+
+    #[test]
+    fn test_empty_line_completion_after_comment_in_unfinished_config() {
+        let text = r#"
+config = {
+  stack_mode = raw;
+  // comment
+
+"#;
+        let result = encode_completion(document_content_setup(text, 4, 0));
+
+        assert!(result["result"]["items"].members().any(|item| item["label"] == "max_probes"));
     }
 
     #[cfg(all(test, feature = "live_system_tests"))]
