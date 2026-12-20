@@ -708,12 +708,6 @@ pub fn is_location_macro_body<'t>(
     None
 }
 
-pub fn in_c_preamble(node: &Node, line_nr: usize, char_nr: usize) -> bool {
-    let bounds = script_section_bounds(&node_to_root(*node));
-    let end = bounds.config_import_start.or(bounds.body_start);
-    end.is_none_or(|end| Point::new(line_nr, char_nr) <= end)
-}
-
 #[derive(Default)]
 struct ScriptSectionBounds {
     preamble_end: Point,
@@ -766,6 +760,12 @@ fn script_section_bounds(node: &Node) -> ScriptSectionBounds {
         }
     }
     bounds
+}
+
+pub fn in_c_preamble(node: &Node, line_nr: usize, char_nr: usize) -> bool {
+    let bounds = script_section_bounds(&node_to_root(*node));
+    let end = bounds.config_import_start.or(bounds.body_start);
+    end.is_none_or(|end| Point::new(line_nr, char_nr) <= end)
 }
 
 pub fn in_preamble(node: &Node, line_nr: usize, char_nr: usize) -> bool {
