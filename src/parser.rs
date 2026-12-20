@@ -210,17 +210,27 @@ pub fn find_syntax_location<'t>(
     ret
 }
 
-fn find_global_imports(root: Node) -> Option<Vec<Node>> {
-    let mut cursor = root.walk();
-    let preamble = root.named_children(&mut cursor).find(|child| child.kind() == "preamble")?;
+pub fn find_global_imports(root: Node) -> Vec<Node> {
+    let end = script_section_bounds(&root).body_start;
+    let mut imports = Vec::new();
+    global_imports_downto_pos(root, end, &mut imports);
+    imports
+}
 
-    let mut cursor = preamble.walk();
-    Some(
-        preamble
-            .named_children(&mut cursor)
-            .filter(|child| child.kind() == "import_statement")
-            .collect(),
-    )
+fn global_imports_downto_pos<'t>(node: Node<'t>, end: Option<Point>, imports: &mut Vec<Node<'t>>) {
+    let mut cursor = node.walk();
+    for child in node.named_children(&mut cursor) {
+        if end.is_some_and(|end| child.start_position() >= end) {
+            break;
+        }
+
+        // Error recovery can split the preamble or wrap it in an ERROR node.
+        match child.kind() {
+            "import_statement" => imports.push(child),
+            "preamble" | "ERROR" => global_imports_downto_pos(child, end, imports),
+            _ => (),
+        }
+    }
 }
 
 fn position_to_node<'t>(main_node: &Node<'t>, line_nr: usize, char_nr: usize) -> Option<Node<'t>> {
@@ -749,8 +759,9 @@ fn script_section_bounds(node: &Node) -> ScriptSectionBounds {
             "config" | "import" => {
                 bounds.config_import_start.get_or_insert(child.start_position());
             }
+            // Error recovery can expose the macro or let keyword without its declaration.
             "action_block" | "macro_definition" | "map_declaration" | "probes_list" | "probe"
-            | "action" => {
+            | "action" | "macro" | "let" => {
                 bounds.body_start = Some(child.start_position());
                 break;
             }
@@ -1722,6 +1733,72 @@ mod tests {
 
     fn setup_syntax_tree(source_code: &str) -> Tree {
         parse(source_code).unwrap()
+    }
+
+    #[test]
+    fn test_find_global_imports_in_recovered_preamble() {
+        let text = r#"
+import "a.bt";
+s
+import "b.bt";
+begin {}
+"#;
+        let tree = setup_syntax_tree(text);
+        let imports = find_global_imports(tree.root_node());
+
+        assert_eq!(imports.len(), 2);
+        assert_eq!(imports[0].utf8_text(text.as_bytes()).unwrap(), "import \"a.bt\";");
+        assert_eq!(imports[1].utf8_text(text.as_bytes()).unwrap(), "import \"b.bt\";");
+    }
+
+    #[test]
+    fn test_find_global_imports_with_missing_semicolon() {
+        let text = r#"
+import "a.bt"
+begin {}
+"#;
+        let tree = setup_syntax_tree(text);
+        let imports = find_global_imports(tree.root_node());
+
+        assert_eq!(imports.len(), 1);
+        assert_eq!(imports[0].utf8_text(text.as_bytes()).unwrap(), "import \"a.bt\"");
+    }
+
+    #[test]
+    fn test_find_global_imports_excludes_import_in_unfinished_action() {
+        let text = r#"
+begin {
+  import "helper.bpf.c";
+"#;
+        let tree = setup_syntax_tree(text);
+
+        assert!(find_global_imports(tree.root_node()).is_empty());
+    }
+
+    #[test]
+    fn test_find_global_imports_excludes_import_in_unfinished_macro() {
+        let text = r#"
+import "a.bt";
+macro foo() {
+  import "helper.bpf.c";
+"#;
+        let tree = setup_syntax_tree(text);
+        let imports = find_global_imports(tree.root_node());
+
+        assert_eq!(imports.len(), 1);
+        assert_eq!(imports[0].utf8_text(text.as_bytes()).unwrap(), "import \"a.bt\";");
+    }
+
+    #[test]
+    fn test_find_global_imports_excludes_import_after_probe() {
+        let text = r#"
+begin {}
+import "a.bt";
+end {}
+"#;
+        let tree = setup_syntax_tree(text);
+
+        assert!(find_global_imports(tree.root_node()).is_empty());
     }
 
     #[test]
