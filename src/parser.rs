@@ -217,6 +217,22 @@ pub fn find_global_imports(root: Node) -> Vec<Node> {
     imports
 }
 
+pub fn find_import_paths(root: Node, text: &str) -> Vec<String> {
+    find_global_imports(root)
+        .into_iter()
+        .filter_map(|imp| {
+            let mut cursor = imp.walk();
+            let node =
+                imp.named_children(&mut cursor).find(|node| node.kind() == "string_literal")?;
+            if node.has_error() {
+                return None;
+            }
+            let path = node.utf8_text(text.as_bytes()).ok()?;
+            Some(path.strip_prefix('"')?.strip_suffix('"')?.to_owned())
+        })
+        .collect()
+}
+
 fn global_imports_downto_pos<'t>(node: Node<'t>, end: Option<Point>, imports: &mut Vec<Node<'t>>) {
     let mut cursor = node.walk();
     for child in node.named_children(&mut cursor) {
@@ -1762,6 +1778,18 @@ begin {}
 
         assert_eq!(imports.len(), 1);
         assert_eq!(imports[0].utf8_text(text.as_bytes()).unwrap(), "import \"a.bt\"");
+    }
+
+    #[test]
+    fn test_find_import_paths() {
+        let text = r#"
+import "helpers.bt";
+import "my lib";
+begin {}
+"#;
+        let tree = setup_syntax_tree(text);
+
+        assert_eq!(find_import_paths(tree.root_node(), text), ["helpers.bt", "my lib"]);
     }
 
     #[test]
