@@ -210,6 +210,19 @@ pub fn find_syntax_location<'t>(
     ret
 }
 
+fn find_global_imports(root: Node) -> Option<Vec<Node>> {
+    let mut cursor = root.walk();
+    let preamble = root.named_children(&mut cursor).find(|child| child.kind() == "preamble")?;
+
+    let mut cursor = preamble.walk();
+    Some(
+        preamble
+            .named_children(&mut cursor)
+            .filter(|child| child.kind() == "import_statement")
+            .collect(),
+    )
+}
+
 fn position_to_node<'t>(main_node: &Node<'t>, line_nr: usize, char_nr: usize) -> Option<Node<'t>> {
     let p = Point { column: char_nr, row: line_nr };
 
