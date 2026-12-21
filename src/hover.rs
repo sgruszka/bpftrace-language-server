@@ -108,31 +108,43 @@ fn encode_hover_for_probe_provider(node: &Node, text: &str) -> JsonValue {
 }
 
 fn encode_hover_for_variable(
-    main_node: &Node,
+    src: &SourceNode,
     var_node: &Node,
-    text: &str,
-    file_name: &str,
     var_kind: VariableKind,
 ) -> JsonValue {
     let empty_data = object! { "result": JsonValue::Null };
+    let text = src.text;
     let Ok(var_text) = var_node.utf8_text(text.as_bytes()) else {
         return empty_data;
+    };
+    let imports = if matches!(var_kind, VariableKind::Map) && src.node.kind() != "macro_definition"
+    {
+        imports::collect_imported_documents(src.uri)
+    } else {
+        std::collections::HashMap::new()
     };
     let (var_name, def) = match var_kind {
         VariableKind::Map => {
             let Some(var_name) = parser::map_variable_name(var_text) else {
                 return empty_data;
             };
-            (var_name, parser::find_map_variable_definition(text, main_node, var_node))
+            (var_name, imports::find_map_variable_definition(src, var_node, &imports))
         }
         VariableKind::Scratch => {
-            (var_text, parser::find_scratch_variable_definition(text, main_node, var_node))
+            let def = parser::find_scratch_variable_definition(text, &src.node, var_node)
+                .map(|node| SourceNode { node, ..*src });
+            (var_text, def)
         }
     };
     let Some(def) = def else {
         return empty_data;
     };
-    encode_hover_for_variable_definition(var_name, &def, text, file_name)
+    encode_hover_for_variable_definition(
+        var_name,
+        &def.node,
+        def.text,
+        docs::source_file_name(def.uri),
+    )
 }
 
 fn encode_hover_for_variable_definition(
@@ -289,7 +301,6 @@ fn encode_hover_for_probe_list(
 fn encode_hover_for_action_block(src: &SourceNode, line_nr: usize, char_nr: usize) -> JsonValue {
     let node = &src.node;
     let text = src.text;
-    let file_name = docs::source_file_name(src.uri);
     let mut data = object! { "result": JsonValue::Null };
 
     // TODO handle probes with wildcard
@@ -300,9 +311,9 @@ fn encode_hover_for_action_block(src: &SourceNode, line_nr: usize, char_nr: usiz
         // TODO
         data = encode_hover_for_syntax(&record, text);
     } else if let Some(var_node) = parser::is_location_map_variable(text, node, line_nr, char_nr) {
-        data = encode_hover_for_variable(node, &var_node, text, file_name, VariableKind::Map);
+        data = encode_hover_for_variable(src, &var_node, VariableKind::Map);
     } else if let Some(var_node) = parser::is_location_scratch_variable(node, line_nr, char_nr) {
-        data = encode_hover_for_variable(node, &var_node, text, file_name, VariableKind::Scratch);
+        data = encode_hover_for_variable(src, &var_node, VariableKind::Scratch);
     } else if let Some(func) = parser::is_location_call(text, node, line_nr, char_nr) {
         data = encode_hover_for_identifier(&SourceNode { node: func, ..*src });
     } else if let Some(args) = parser::is_location_args_keyword(node, line_nr, char_nr)
@@ -356,9 +367,9 @@ fn encode_hover_for_macro_definition(
         // TOOD
         data = encode_hover_for_syntax(&record, text);
     } else if let Some(var_node) = parser::is_location_map_variable(text, node, line_nr, char_nr) {
-        data = encode_hover_for_variable(node, &var_node, text, file_name, VariableKind::Map);
+        data = encode_hover_for_variable(src, &var_node, VariableKind::Map);
     } else if let Some(var_node) = parser::is_location_scratch_variable(node, line_nr, char_nr) {
-        data = encode_hover_for_variable(node, &var_node, text, file_name, VariableKind::Scratch);
+        data = encode_hover_for_variable(src, &var_node, VariableKind::Scratch);
     } else if let Some(func) = parser::is_location_call(text, node, line_nr, char_nr) {
         data = encode_hover_for_identifier(&SourceNode { node: func, ..*src });
     } else if let Some(ident) = parser::is_location_identifier(node, line_nr, char_nr) {
@@ -401,7 +412,6 @@ pub fn encode_hover(content: JsonValue) -> JsonValue {
     let char_nr = from_utf16_position(&text_doc.text, line_nr, char_nr);
 
     let (text, loc, node, _line_str) = get_document_state!(text_doc, line_nr, char_nr, data, HOVER);
-    let file_name = docs::source_file_name(&uri);
     let src = SourceNode { uri: &uri, text, node };
 
     if loc == SyntaxLocation::ProbesList {
@@ -413,7 +423,7 @@ pub fn encode_hover(content: JsonValue) -> JsonValue {
     } else if loc == SyntaxLocation::MapDeclaration
         && let Some(var_node) = parser::is_location_map_variable(text, &node, line_nr, char_nr)
     {
-        data = encode_hover_for_variable(&node, &var_node, text, file_name, VariableKind::Map);
+        data = encode_hover_for_variable(&src, &var_node, VariableKind::Map);
     } else if loc == SyntaxLocation::ConfigBlock
         && let Some(variable) = parser::is_location_identifier(&node, line_nr, char_nr)
     {

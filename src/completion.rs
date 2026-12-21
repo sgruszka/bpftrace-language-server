@@ -225,28 +225,41 @@ fn add_block_keywords(items: &mut JsonValue, version: (u16, u16)) {
 }
 
 fn add_block_variables(
-    var_node: &Node,
-    text: &str,
-    file_name: &str,
+    src: &SourceNode,
     pos: Point,
     items: &mut JsonValue,
     var_kind: parser::VariableKind,
     skip_params: &[Node],
 ) {
-    let variables = parser::find_variables(var_node, text, pos.row, pos.column, var_kind);
-    log_dbg!(COMPL, "Completion: found variables {variables:?}");
+    let text = src.text;
+    let imports = if matches!(var_kind, parser::VariableKind::Map) {
+        imports::collect_imported_documents(src.uri)
+    } else {
+        HashMap::new()
+    };
+    let variables = match var_kind {
+        parser::VariableKind::Map => imports::find_global_map_variables(src, &imports),
+        parser::VariableKind::Scratch => {
+            parser::find_variables(&src.node, text, pos.row, pos.column, var_kind)
+                .into_iter()
+                .map(|(name, node)| (name, SourceNode { node, ..*src }))
+                .collect()
+        }
+    };
+    log_dbg!(COMPL, "Completion: found {} variables", variables.len());
 
     let param_names: Vec<_> =
         skip_params.iter().filter_map(|param| param.utf8_text(text.as_bytes()).ok()).collect();
 
-    for (name, node) in variables {
+    for (name, def) in variables {
         let var_name = parser::map_variable_name(&name).unwrap_or(&name);
         if param_names.contains(&var_name) {
             continue;
         }
 
+        let file_name = docs::source_file_name(def.uri);
         let Some((detail, documentation)) =
-            docs::get_details_and_docs_for_variable(&name, &node, text, file_name)
+            docs::get_details_and_docs_for_variable(&name, &def.node, def.text, file_name)
         else {
             continue;
         };
@@ -480,8 +493,13 @@ fn add_completion_items_for_block(
         } else {
             Vec::new()
         };
+        // Hygienic macros can access maps only through their parameters.
+        if macro_def.is_some() && matches!(var_type, parser::VariableKind::Map) {
+            return;
+        }
         let pos = Point { row: line_nr, column: char_nr };
-        add_block_variables(&var_node, text, file_name, pos, items, var_type, &params);
+        let src = SourceNode { node: var_node, ..*src };
+        add_block_variables(&src, pos, items, var_type, &params);
     } else {
         if let Some(probes) = probes_opt {
             add_args_and_retval_keywords(&probes, items);

@@ -602,10 +602,15 @@ pub fn find_map_variable_definition<'t>(
         let mut cursor = params.walk();
         params.named_children(&mut cursor).find(matches_var)
     } else {
-        find_all_map_variable_assignments(text, main_node)
-            .into_iter()
-            .find(|node| matches_var(node) && !is_in_macro(node))
+        find_global_map_definition(main_node, text, name)
     }
+}
+
+pub fn find_global_map_definition<'t>(node: &Node<'t>, text: &str, name: &str) -> Option<Node<'t>> {
+    find_all_map_variable_assignments(text, node).into_iter().find(|var| {
+        !is_in_macro(var)
+            && var.utf8_text(text.as_bytes()).ok().and_then(map_variable_name) == Some(name)
+    })
 }
 
 pub fn find_map_variable_references<'t>(
@@ -1180,32 +1185,25 @@ fn add_source_file_map_variables<'t>(
     for map_node in nodes {
         assert_eq!(map_node.kind(), "map_variable");
 
-        let Ok(map_str) = map_node.utf8_text(text.as_bytes()) else {
-            return;
-        };
-
-        let comma_count: usize = if let Some(indexes_list) = map_node.child(0) {
-            let mut index_count: usize = 0;
-
-            let mut cursor = indexes_list.walk();
-            for idx_node in indexes_list.named_children(&mut cursor) {
-                if idx_node.is_extra() {
-                    continue;
-                }
-                index_count += 1;
-            }
-            index_count.saturating_sub(1)
-        } else {
-            0
-        };
-
-        let mut map_var = map_str.to_owned();
-        if let Some((before, rest)) = map_str.split_once('[')
-            && let Some((_inside, after)) = rest.rsplit_once(']')
-        {
-            let replacement = ",".repeat(comma_count);
-            map_var = format!("{}[{}]{}", before, replacement, after);
+        if is_in_macro(&map_node) {
+            continue;
         }
+
+        let Some(name) = map_node.utf8_text(text.as_bytes()).ok().and_then(map_variable_name)
+        else {
+            continue;
+        };
+
+        let mut cursor = map_node.walk();
+        let map_var = if let Some(indexes) =
+            map_node.named_children(&mut cursor).find(|node| node.kind() == "indexes_list")
+        {
+            let mut cursor = indexes.walk();
+            let count = indexes.named_children(&mut cursor).filter(|node| !node.is_extra()).count();
+            format!("{name}[{}]", ",".repeat(count.saturating_sub(1)))
+        } else {
+            name.to_owned()
+        };
 
         if !results.iter().any(|(name, _)| name == &map_var) {
             results.push((map_var, map_node));
@@ -1268,7 +1266,7 @@ fn find_scratch_variables<'t>(
     results
 }
 
-fn find_map_variables<'t>(node: &Node<'t>, text: &str) -> Vec<(String, Node<'t>)> {
+pub fn find_map_variables<'t>(node: &Node<'t>, text: &str) -> Vec<(String, Node<'t>)> {
     let mut results = Vec::new();
     add_source_file_map_variables(node, text, &mut results);
     results

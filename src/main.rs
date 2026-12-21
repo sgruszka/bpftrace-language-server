@@ -448,7 +448,15 @@ fn encode_definition(content: JsonValue) -> JsonValue {
     }
 
     if let Some(var) = parser::is_location_map_variable(text, &main_node, line_nr, char_nr) {
-        def_node = parser::find_map_variable_definition(text, &main_node, &var);
+        let src = imports::SourceNode { uri: &uri, text, node: main_node };
+        let imports = if main_node.kind() == "macro_definition" {
+            HashMap::new()
+        } else {
+            imports::collect_imported_documents(&uri)
+        };
+        if let Some(def) = imports::find_map_variable_definition(&src, &var, &imports) {
+            return encode_definition_for_node(&def);
+        }
     }
 
     if let Some(var) = parser::is_location_scratch_variable(&main_node, line_nr, char_nr)

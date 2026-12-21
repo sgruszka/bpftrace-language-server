@@ -288,6 +288,63 @@ pub fn find_macro_definition<'t>(
     srcs.into_iter().find(|source| source.node == def)
 }
 
+pub fn find_map_variable_definition<'t>(
+    src: &SourceNode<'t>,
+    var: &tree_sitter::Node,
+    imports: &'t HashMap<String, Arc<TextDocument>>,
+) -> Option<SourceNode<'t>> {
+    let mut def = parser::find_map_variable_definition(src.text, &src.node, var)
+        .map(|node| SourceNode { node, ..*src });
+    if src.node.kind() == "macro_definition" {
+        return def;
+    }
+
+    // Prefer an explicit map declaration even if it is in an imported file.
+    let is_declaration = |src: &SourceNode| {
+        src.node.parent().is_some_and(|parent| parent.kind() == "map_declaration")
+    };
+    if def.as_ref().is_some_and(is_declaration) {
+        return def;
+    }
+
+    let name = parser::map_variable_name(var.utf8_text(src.text.as_bytes()).ok()?)?;
+    for source in imported_sources(imports) {
+        if let Some(node) = parser::find_global_map_definition(&source.node, source.text, name) {
+            let candidate = SourceNode { node, ..source };
+            if is_declaration(&candidate) {
+                return Some(candidate);
+            }
+            if def.is_none() {
+                def = Some(candidate);
+            }
+        }
+    }
+
+    def
+}
+
+pub fn find_global_map_variables<'t>(
+    src: &SourceNode<'t>,
+    imports: &'t HashMap<String, Arc<TextDocument>>,
+) -> Vec<(String, SourceNode<'t>)> {
+    let mut vars: Vec<(String, SourceNode<'t>)> = Vec::new();
+    for source in std::iter::once(*src).chain(imported_sources(imports)) {
+        for (name, node) in parser::find_map_variables(&source.node, source.text) {
+            let candidate = SourceNode { node, ..source };
+            if let Some((_, def)) = vars.iter_mut().find(|(label, _)| label == &name) {
+                if node.parent().is_some_and(|parent| parent.kind() == "map_declaration")
+                    && !def.node.parent().is_some_and(|parent| parent.kind() == "map_declaration")
+                {
+                    *def = candidate;
+                }
+            } else {
+                vars.push((name, candidate));
+            }
+        }
+    }
+    vars
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -720,5 +777,232 @@ macro arg0() { 1 }
         let result = crate::hover::encode_hover(content);
         assert!(result["result"].is_null());
         DOCUMENTS_STATE.close(&root);
+    }
+
+    #[test]
+    fn test_imported_map_completion() {
+        let dir = TestDir::new();
+        let text = r#"
+import "helpers.bt";
+begin {
+  @same[0] = 2;
+  print(@cursor);
+}
+"#;
+        let root = dir.add_file("main.bt", text);
+        dir.add_file(
+            "helpers.bt",
+            r#"
+macro save(@hidden) {
+  @hidden[0] = 1;
+}
+begin {
+  @same /* comment */ [1] = 1;
+  @other[1, 2] = 3;
+}
+"#,
+        );
+
+        DOCUMENTS_STATE.set(root.clone(), text.to_string(), 1);
+
+        let result = crate::completion::encode_completion(json::object! {
+            "params": {
+                "textDocument": { "uri": root.clone() },
+                "position": { "line": 4, "character": 9 },
+            }
+        });
+        let result = &result["result"];
+        let items = &result["items"];
+        let item = items.members().find(|item| item["label"] == "@other[,]").unwrap();
+        let docs = item["documentation"].as_str().unwrap();
+        assert!(docs.contains("Definition at helpers.bt:7"));
+        assert!(docs.contains("@other[1, 2] = 3"));
+        assert_eq!(items.members().filter(|item| item["label"] == "@same[]").count(), 1);
+        assert!(!items.members().any(|item| item["label"] == "@hidden[]"));
+        DOCUMENTS_STATE.close(&root);
+    }
+
+    #[test]
+    fn test_hover_imported_map_declaration() {
+        let dir = TestDir::new();
+        let text = r#"
+import "maps.bt";
+begin {
+  @hits[0] = 1;
+  print(@hits);
+}
+"#;
+        let root = dir.add_file("main.bt", text);
+        dir.add_file(
+            "maps.bt",
+            r#"
+let @hits = hash(1024);
+"#,
+        );
+
+        DOCUMENTS_STATE.set(root.clone(), text.to_string(), 1);
+
+        let result = crate::hover::encode_hover(json::object! {
+            "params": {
+                "textDocument": { "uri": root.clone() },
+                "position": { "line": 4, "character": 9 },
+            }
+        });
+        let result = &result["result"];
+        let hover = result["contents"].as_str().unwrap();
+        assert!(hover.contains("Definition at maps.bt:2"));
+        assert!(hover.contains("let @hits = hash(1024);"));
+        DOCUMENTS_STATE.close(&root);
+    }
+
+    #[test]
+    fn test_goto_nested_imported_map() {
+        let dir = TestDir::new();
+        let text = r#"
+import "helpers.bt";
+begin {
+  print(@hits[0]);
+}
+"#;
+        let root = dir.add_file("main.bt", text);
+        dir.add_file(
+            "helpers.bt",
+            r#"
+import "maps.bt";
+"#,
+        );
+        let maps = dir.add_file(
+            "maps.bt",
+            r#"
+begin {
+  @hits[/* é */ 0] = 1;
+}
+"#,
+        );
+
+        DOCUMENTS_STATE.set(root.clone(), text.to_string(), 1);
+
+        let result = crate::encode_definition(json::object! {
+            "params": {
+                "textDocument": { "uri": root.clone() },
+                "position": { "line": 3, "character": 9 },
+            }
+        });
+        let result = &result["result"];
+        assert_eq!(result["uri"], maps);
+        assert_eq!(result["range"]["start"]["line"], 2);
+        assert_eq!(result["range"]["start"]["character"], 2);
+        assert_eq!(result["range"]["end"]["line"], 2);
+        assert_eq!(result["range"]["end"]["character"], 18);
+        DOCUMENTS_STATE.close(&root);
+    }
+
+    #[test]
+    fn test_imported_map_completion_in_macro() {
+        let dir = TestDir::new();
+        let text = r#"
+import "maps.bt";
+macro show(@hits) {
+  print(@hits);
+}
+"#;
+        let root = dir.add_file("main.bt", text);
+        dir.add_file(
+            "maps.bt",
+            r#"
+begin {
+  @hits[0] = 1;
+  @other[0] = 2;
+}
+"#,
+        );
+
+        DOCUMENTS_STATE.set(root.clone(), text.to_string(), 1);
+
+        let result = crate::completion::encode_completion(json::object! {
+            "params": {
+                "textDocument": { "uri": root.clone() },
+                "position": { "line": 3, "character": 9 },
+            }
+        });
+        let result = &result["result"];
+        let items = &result["items"];
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0]["label"], "@hits");
+        assert!(items[0]["documentation"].as_str().unwrap().contains("Definition at main.bt:3"));
+        DOCUMENTS_STATE.close(&root);
+    }
+
+    #[test]
+    fn test_goto_map_parameter_with_imported_map() {
+        let dir = TestDir::new();
+        let text = r#"
+import "maps.bt";
+macro show(@hits) {
+  print(@hits);
+}
+"#;
+        let root = dir.add_file("main.bt", text);
+        dir.add_file(
+            "maps.bt",
+            r#"
+let @hits = hash(1024);
+"#,
+        );
+
+        DOCUMENTS_STATE.set(root.clone(), text.to_string(), 1);
+
+        let result = crate::encode_definition(json::object! {
+            "params": {
+                "textDocument": { "uri": root.clone() },
+                "position": { "line": 3, "character": 9 },
+            }
+        });
+        let result = &result["result"];
+        assert_eq!(result["uri"], root);
+        assert_eq!(result["range"]["start"]["line"], 2);
+        assert_eq!(result["range"]["start"]["character"], 11);
+        DOCUMENTS_STATE.close(&root);
+    }
+
+    #[test]
+    fn test_hover_imported_map_in_open_document() {
+        let dir = TestDir::new();
+        let text = r#"
+import "maps.bt";
+begin {
+  print(@hits);
+}
+"#;
+        let root = dir.add_file("main.bt", text);
+        let maps = dir.add_file(
+            "maps.bt",
+            r#"
+begin {
+  @hits = 1;
+}
+"#,
+        );
+        let open_text = r#"
+begin {
+  @hits = 2;
+}
+"#;
+
+        DOCUMENTS_STATE.set(root.clone(), text.to_string(), 1);
+        DOCUMENTS_STATE.set(maps.clone(), open_text.to_string(), 1);
+
+        let result = crate::hover::encode_hover(json::object! {
+            "params": {
+                "textDocument": { "uri": root.clone() },
+                "position": { "line": 3, "character": 9 },
+            }
+        });
+        let result = &result["result"];
+        let hover = result["contents"].as_str().unwrap();
+        assert!(hover.contains("Definition at maps.bt:3"));
+        assert!(hover.contains("@hits = 2"));
+        DOCUMENTS_STATE.close(&root);
+        DOCUMENTS_STATE.close(&maps);
     }
 }
