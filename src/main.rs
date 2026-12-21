@@ -20,6 +20,7 @@ mod docs;
 mod formatting;
 pub mod r#gen;
 mod hover;
+pub mod imports;
 pub mod modules;
 pub mod parser;
 mod probes;
@@ -39,6 +40,14 @@ pub struct TextDocument {
     text: String,
     version: u64,
     syntax_tree: Option<tree_sitter::Tree>,
+    is_open: bool,
+}
+
+impl TextDocument {
+    fn new(text: String, version: u64, is_open: bool) -> Self {
+        let syntax_tree = parser::parse(&text);
+        Self { text, version, syntax_tree, is_open }
+    }
 }
 
 pub struct DocumentsData {
@@ -64,11 +73,12 @@ impl DocumentsState {
 
     fn set(&self, uri: String, text: String, version: u64) {
         let mut write_guard = self.0.write().unwrap();
-
-        let syntax_tree = parser::parse(&text);
-
-        let text_doc = Arc::new(TextDocument { text, version, syntax_tree });
+        let text_doc = Arc::new(TextDocument::new(text, version, true));
         write_guard.map.insert(uri, text_doc);
+    }
+
+    fn close(&self, uri: &str) {
+        self.0.write().unwrap().map.remove(uri);
     }
 }
 
@@ -305,6 +315,11 @@ fn handle_notification(method: String, content: JsonValue) -> NotificationAction
             let text_document = &content["params"]["textDocument"];
             let uri = text_document["uri"].to_string();
             return NotificationAction::SendDiagnostics(uri);
+        }
+        "textDocument/didClose" => {
+            let uri = content["params"]["textDocument"]["uri"].to_string();
+            DOCUMENTS_STATE.close(&uri);
+            log_dbg!(NOTIF, "Close: textDocument: {}", uri);
         }
         "initialized" => {
             log_dbg!(NOTIF, "Client initalized");
@@ -835,6 +850,10 @@ fn publish_diagnostics(diag_results: DiagnosticsResutls) -> Option<JsonValue> {
 
     let text_doc = DOCUMENTS_STATE.get(uri)?;
 
+    if !text_doc.is_open {
+        return None;
+    }
+
     if text_doc.version != diag_results.version {
         log_dbg!(
             DIAGN,
@@ -1117,8 +1136,9 @@ fn thread_diagnostics(
                     // TODO: check if 300ms is more or less good heuristics
                     thread::sleep(Duration::from_millis(300));
 
-                    let Some(text_doc) = DOCUMENTS_STATE.get(&uri) else {
-                        log_err!("Can not find document for {uri}");
+                    // didClose can remove the document while diagnostics are pending.
+                    let Some(text_doc) = DOCUMENTS_STATE.get(&uri).filter(|doc| doc.is_open) else {
+                        log_dbg!(DIAGN, "Skip diagnostics for closed document {uri}");
                         continue;
                     };
 

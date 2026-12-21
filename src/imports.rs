@@ -1,0 +1,459 @@
+use std::{
+    collections::HashMap,
+    ffi::OsString,
+    fmt::Write,
+    fs,
+    os::unix::ffi::{OsStrExt, OsStringExt},
+    path::{Component, Path, PathBuf},
+    sync::Arc,
+};
+
+use crate::{DOCUMENTS_STATE, DocumentsData, DocumentsState, TextDocument, parser};
+
+fn hex_digit(byte: u8) -> Option<u8> {
+    (byte as char).to_digit(16).map(|digit| digit as u8)
+}
+
+fn uri_to_path(uri: &str) -> Option<PathBuf> {
+    let path = uri.strip_prefix("file://")?;
+    let path = path.strip_prefix("localhost").unwrap_or(path);
+    if !path.starts_with('/') {
+        return None;
+    }
+
+    let mut bytes = path.bytes();
+    let mut decoded = Vec::new();
+    while let Some(byte) = bytes.next() {
+        decoded.push(if byte == b'%' {
+            hex_digit(bytes.next()?)? * 16 + hex_digit(bytes.next()?)?
+        } else {
+            byte
+        });
+    }
+
+    (!decoded.contains(&0)).then(|| PathBuf::from(OsString::from_vec(decoded)))
+}
+
+fn path_to_uri(path: &Path) -> String {
+    let mut uri = String::from("file://");
+    for &byte in path.as_os_str().as_bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'/' | b'-' | b'.' | b'_' | b'~') {
+            uri.push(byte as char);
+        } else {
+            write!(uri, "%{byte:02X}").unwrap();
+        }
+    }
+    uri
+}
+
+fn normalize_path(path: &Path) -> PathBuf {
+    if let Ok(path) = fs::canonicalize(path) {
+        return path;
+    }
+
+    // An open, unsaved file may not exist on disk yet.
+    let mut normalized = PathBuf::new();
+    for part in path.components() {
+        match part {
+            Component::ParentDir => {
+                normalized.pop();
+            }
+            _ => normalized.push(part.as_os_str()),
+        }
+    }
+    normalized
+}
+
+// String might contains escapes, take care of that.
+fn decode_import_path(path: &str) -> Option<PathBuf> {
+    let mut bytes = path.bytes().peekable();
+    let mut decoded = Vec::new();
+
+    while let Some(byte) = bytes.next() {
+        if byte != b'\\' {
+            decoded.push(byte);
+            continue;
+        }
+
+        // The backslash has been consumed. Decode the escape sequence.
+        let byte = match bytes.next()? {
+            b'n' => b'\n',
+            b't' => b'\t',
+            b'r' => b'\r',
+            byte @ (b'"' | b'\\') => byte,
+            byte @ b'0'..=b'7' => {
+                let mut value = u16::from(byte - b'0');
+                for _ in 0..2 {
+                    let Some(&next @ b'0'..=b'7') = bytes.peek() else {
+                        break;
+                    };
+                    bytes.next();
+                    value = value * 8 + u16::from(next - b'0');
+                }
+                u8::try_from(value).ok()?
+            }
+            b'x' | b'X' => {
+                let mut value = hex_digit(bytes.next()?)?;
+                if let Some(next) = bytes.peek().copied().and_then(hex_digit) {
+                    bytes.next();
+                    value = value * 16 + next;
+                }
+                value
+            }
+            _ => return None,
+        };
+        decoded.push(byte);
+    }
+
+    (!decoded.contains(&0)).then(|| PathBuf::from(OsString::from_vec(decoded)))
+}
+
+fn is_bt_file(path: &Path) -> bool {
+    path.extension().is_some_and(|ext| ext == "bt") && path.is_file()
+}
+
+// Preserve the editor's URI in DOCUMENTS_STATE. An import may refer to the
+// same open document through a different path, including a symbolic link.
+fn find_open_doc(docs: &DocumentsData, uri: &str) -> Option<Arc<TextDocument>> {
+    if let Some(doc) = docs.map.get(uri).filter(|doc| doc.is_open) {
+        return Some(doc.clone());
+    }
+
+    docs.map.iter().find_map(|(key, doc)| {
+        (doc.is_open
+            && uri_to_path(key).is_some_and(|path| path_to_uri(&normalize_path(&path)) == uri))
+        .then(|| doc.clone())
+    })
+}
+
+pub fn resolve_import_paths(dir: &Path, imports: &[String]) -> Vec<PathBuf> {
+    let mut files = Vec::new();
+
+    for name in imports {
+        let Some(path) = decode_import_path(name) else {
+            continue;
+        };
+        let path = dir.join(path);
+
+        if path.is_dir() {
+            let Ok(entries) = fs::read_dir(&path) else {
+                continue;
+            };
+            let mut entries: Vec<_> = entries
+                .flatten()
+                .map(|entry| entry.path())
+                .filter(|path| is_bt_file(path))
+                .collect();
+            entries.sort();
+            files.extend(entries);
+        } else if path.extension().is_some_and(|ext| ext == "bt") {
+            let uri = path_to_uri(&normalize_path(&path));
+            if path.is_file() || find_open_doc(&DOCUMENTS_STATE.0.read().unwrap(), &uri).is_some() {
+                files.push(path);
+            }
+        }
+    }
+
+    files
+}
+
+impl DocumentsState {
+    pub fn get_or_load(&self, uri: &str) -> Option<Arc<TextDocument>> {
+        if let Some(doc) = self.get(uri).filter(|doc| doc.is_open) {
+            return Some(doc);
+        }
+        let path = normalize_path(&uri_to_path(uri)?);
+        let key = path_to_uri(&path);
+
+        if let Some(doc) = find_open_doc(&self.0.read().unwrap(), &key) {
+            return Some(doc);
+        }
+
+        // Read closed files again to detect changes on disk, reusing their
+        // parsed tree when the text is unchanged.
+        let text = if path.is_file() { fs::read_to_string(&path).ok() } else { None };
+        let mut docs = self.0.write().unwrap();
+
+        // An editor may have opened or changed the file while it was read.
+        if let Some(doc) = find_open_doc(&docs, &key) {
+            return Some(doc);
+        }
+        let Some(text) = text else {
+            docs.map.remove(&key);
+            return None;
+        };
+        if let Some(doc) = docs.map.get(&key).filter(|doc| doc.text == text) {
+            return Some(doc.clone());
+        }
+
+        let doc = Arc::new(TextDocument::new(text, 0, false));
+        docs.map.insert(key, doc.clone());
+        Some(doc)
+    }
+}
+
+pub fn collect_imported_documents(uri: &str) -> HashMap<String, Arc<TextDocument>> {
+    let mut imports = HashMap::new();
+    let Some(path) = uri_to_path(uri) else {
+        return imports;
+    };
+    let Some(dir) = path.parent() else {
+        return imports;
+    };
+    let Some(doc) = DOCUMENTS_STATE.get_or_load(uri) else {
+        return imports;
+    };
+
+    let root_uri = path_to_uri(&normalize_path(&path));
+    imports.insert(root_uri.clone(), doc.clone());
+    let mut pending = vec![doc];
+
+    while let Some(doc) = pending.pop() {
+        let Some(tree) = &doc.syntax_tree else {
+            continue;
+        };
+        let paths = parser::find_import_paths(tree.root_node(), &doc.text);
+
+        // Nested imports use the same search directory as the main script.
+        for path in resolve_import_paths(dir, &paths) {
+            let uri = path_to_uri(&normalize_path(&path));
+            if imports.contains_key(&uri) {
+                continue;
+            }
+            if let Some(doc) = DOCUMENTS_STATE.get_or_load(&path_to_uri(&path)) {
+                pending.push(doc.clone());
+                imports.insert(uri, doc);
+            }
+        }
+    }
+
+    imports.remove(&root_uri);
+    imports
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    struct TestDir(PathBuf);
+
+    impl TestDir {
+        fn new() -> Self {
+            static NEXT_ID: AtomicUsize = AtomicUsize::new(0);
+            let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
+            let path = std::env::temp_dir()
+                .join(format!("bpftrace-language-server-imports-{}-{id}", std::process::id()));
+            fs::create_dir(&path).unwrap();
+            Self(path)
+        }
+
+        fn add_file(&self, name: &str, text: &str) -> String {
+            let path = self.0.join(name);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(&path, text).unwrap();
+            path_to_uri(&normalize_path(&path))
+        }
+    }
+
+    impl Drop for TestDir {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn test_resolve_directory_import() {
+        let dir = TestDir::new();
+        dir.add_file("libs/a.bt", "");
+        dir.add_file("libs/types.h", "");
+        dir.add_file("libs/nested/b.bt", "");
+
+        let paths = resolve_import_paths(&dir.0, &["libs".into(), "missing.bt".into()]);
+
+        assert_eq!(paths, [dir.0.join("libs/a.bt")]);
+    }
+
+    #[test]
+    fn test_collect_imported_documents_with_cycle() {
+        let dir = TestDir::new();
+        let root = dir.add_file(
+            "main.bt",
+            r#"
+import "libs";
+import "./libs/a.bt";
+begin {}
+"#,
+        );
+        let a = dir.add_file(
+            "libs/a.bt",
+            r#"
+import "b.bt";
+"#,
+        );
+        let b = dir.add_file(
+            "b.bt",
+            r#"
+import "main.bt";
+"#,
+        );
+
+        let imports = collect_imported_documents(&root);
+
+        assert_eq!(imports.len(), 2);
+        assert!(imports.contains_key(&a));
+        assert!(imports.contains_key(&b));
+    }
+
+    #[test]
+    fn test_collect_imports_uses_open_document() {
+        let dir = TestDir::new();
+        let root = dir.add_file(
+            "main.bt",
+            r#"
+import "helpers.bt";
+begin {}
+"#,
+        );
+        let disk_text = r#"
+macro value() {
+  1
+}
+"#;
+        let helper = dir.add_file("helpers.bt", disk_text);
+        let other = dir.add_file(
+            "other.bt",
+            r#"
+macro other() {
+  2
+}
+"#,
+        );
+        let text = r#"
+import "other.bt";
+macro value() { other() }
+"#;
+        DOCUMENTS_STATE.set(helper.clone(), text.to_string(), 1);
+
+        let imports = collect_imported_documents(&root);
+        assert_eq!(imports[&helper].text, text);
+        assert!(imports.contains_key(&other));
+
+        crate::handle_notification(
+            "textDocument/didClose".to_string(),
+            json::object! { "params": { "textDocument": { "uri": helper.clone() } } },
+        );
+        let imports = collect_imported_documents(&root);
+        assert_eq!(imports[&helper].text, disk_text);
+        assert!(!imports.contains_key(&other));
+    }
+
+    #[test]
+    fn test_get_or_load_refreshes_closed_document() {
+        let dir = TestDir::new();
+        let uri = dir.add_file(
+            "helpers.bt",
+            r#"
+macro value() {
+  1
+}
+"#,
+        );
+        let old = DOCUMENTS_STATE.get_or_load(&uri).unwrap();
+        let same = DOCUMENTS_STATE.get_or_load(&uri).unwrap();
+        assert!(Arc::ptr_eq(&old, &same));
+
+        let text = r#"
+macro value() {
+  2
+}
+"#;
+        dir.add_file("helpers.bt", text);
+        let new = DOCUMENTS_STATE.get_or_load(&uri).unwrap();
+        assert_eq!(new.text, text);
+        assert!(!Arc::ptr_eq(&old, &new));
+    }
+
+    #[test]
+    fn test_import_escaped_path() {
+        let dir = TestDir::new();
+        let root = dir.add_file(
+            "my script.bt",
+            r#"
+import "helper\x20#1.bt";
+begin {}
+"#,
+        );
+        let helper = dir.add_file(
+            "helper #1.bt",
+            r#"
+macro value() {
+  1
+}
+"#,
+        );
+
+        let imports = collect_imported_documents(&root);
+
+        assert!(imports.contains_key(&helper));
+        assert!(helper.contains("%20%23"));
+    }
+
+    #[test]
+    fn test_import_symbolic_link_uses_open_document() {
+        let dir = TestDir::new();
+        let root = dir.add_file(
+            "main.bt",
+            r#"
+import "helpers.bt";
+import "link.bt";
+begin {}
+"#,
+        );
+        let helper = dir.add_file(
+            "helpers.bt",
+            r#"
+macro value() {
+  1
+}
+"#,
+        );
+        std::os::unix::fs::symlink(dir.0.join("helpers.bt"), dir.0.join("link.bt")).unwrap();
+        let uri = path_to_uri(&dir.0.join("link.bt"));
+        let text = r#"
+macro value() {
+  2
+}
+"#;
+        DOCUMENTS_STATE.set(uri.clone(), text.to_string(), 1);
+
+        let imports = collect_imported_documents(&root);
+        assert_eq!(imports.len(), 1);
+        assert_eq!(imports[&helper].text, text);
+        DOCUMENTS_STATE.close(&uri);
+    }
+
+    #[test]
+    fn test_import_open_unsaved_file() {
+        let dir = TestDir::new();
+        let root = dir.add_file(
+            "main.bt",
+            r#"
+import "helpers.bt";
+begin {}
+"#,
+        );
+        let uri = path_to_uri(&dir.0.join("helpers.bt"));
+        let text = r#"
+macro value() {
+  1
+}
+"#;
+        DOCUMENTS_STATE.set(uri.clone(), text.to_string(), 1);
+
+        let imports = collect_imported_documents(&root);
+
+        assert_eq!(imports[&uri].text, text);
+        DOCUMENTS_STATE.close(&uri);
+    }
+}
