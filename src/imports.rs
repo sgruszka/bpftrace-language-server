@@ -10,6 +10,12 @@ use std::{
 
 use crate::{DOCUMENTS_STATE, DocumentsData, DocumentsState, TextDocument, parser};
 
+pub struct SourceNode<'t> {
+    pub uri: &'t str,
+    pub text: &'t str,
+    pub node: tree_sitter::Node<'t>,
+}
+
 fn hex_digit(byte: u8) -> Option<u8> {
     (byte as char).to_digit(16).map(|digit| digit as u8)
 }
@@ -455,5 +461,75 @@ macro value() {
 
         assert_eq!(imports[&uri].text, text);
         DOCUMENTS_STATE.close(&uri);
+    }
+
+    #[test]
+    fn test_imported_macro_completion() {
+        let dir = TestDir::new();
+        let text = r#"
+import "helpers.bt";
+begin {
+  fo;
+}
+"#;
+        let root = dir.write("main.bt", text);
+        dir.write(
+            "helpers.bt",
+            r#"
+macro foo(@map) {
+  print(@map);
+}
+"#,
+        );
+        DOCUMENTS_STATE.set(root.clone(), text.to_string(), 1);
+
+        let result = crate::completion::encode_completion(json::object! {
+            "params": {
+                "textDocument": { "uri": root.clone() },
+                "position": { "line": 3, "character": 4 },
+            }
+        });
+        let item = result["result"]["items"].members().find(|item| item["label"] == "foo").unwrap();
+        let docs = item["documentation"].as_str().unwrap();
+        assert!(docs.contains("Definition at helpers.bt:2"));
+        assert!(docs.contains("macro foo(@map)"));
+        DOCUMENTS_STATE.close(&root);
+    }
+
+    #[test]
+    fn test_imported_macro_completion_overloads() {
+        let dir = TestDir::new();
+        let text = r#"
+import "helpers.bt";
+macro foo($x) {
+  print($x);
+}
+macro caller() {
+  fo;
+}
+"#;
+        let root = dir.write("main.bt", text);
+        dir.write(
+            "helpers.bt",
+            r#"
+macro foo(@map) {
+  print(@map);
+}
+"#,
+        );
+        DOCUMENTS_STATE.set(root.clone(), text.to_string(), 1);
+
+        let result = crate::completion::encode_completion(json::object! {
+            "params": {
+                "textDocument": { "uri": root.clone() },
+                "position": { "line": 6, "character": 4 },
+            }
+        });
+        let items: Vec<_> =
+            result["result"]["items"].members().filter(|item| item["label"] == "foo").collect();
+        assert_eq!(items.len(), 2);
+        assert!(items[0]["documentation"].as_str().unwrap().contains("macro foo($x)"));
+        assert!(items[1]["documentation"].as_str().unwrap().contains("macro foo(@map)"));
+        DOCUMENTS_STATE.close(&root);
     }
 }

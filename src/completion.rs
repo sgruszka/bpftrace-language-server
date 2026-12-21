@@ -16,6 +16,7 @@ use crate::docs;
 use crate::r#gen::completion::{
     bpftrace_config_variables, bpftrace_probe_providers, bpftrace_stdlib_helpers,
 };
+use crate::imports::{self, SourceNode};
 use crate::log_mod::{self, COMPL};
 use crate::parser::{self, SyntaxLocation};
 use crate::probes::{
@@ -298,14 +299,15 @@ fn add_macro_parameters(vars: &[Node], text: &str, file_name: &str, items: &mut 
     }
 }
 
-fn add_source_file_macros(node: &Node, text: &str, file_name: &str, items: &mut JsonValue) {
-    let macros = parser::find_source_file_macros(node, text);
-    log_dbg!(COMPL, "Completion: found macros {macros:?}");
+fn add_source_file_macros(src: &SourceNode, items: &mut JsonValue) {
+    let macros = parser::find_source_file_macros(&src.node, src.text);
+    let file_name = docs::source_file_name(src.uri);
+    log_dbg!(COMPL, "Completion: found macros in {}: {macros:?}", src.uri);
 
     for entry in macros {
         for definition in entry.definitions() {
             let Some((detail, documentation)) =
-                docs::get_details_and_docs_for_macro(&definition.node, text, file_name)
+                docs::get_details_and_docs_for_macro(&definition.node, src.text, file_name)
             else {
                 continue;
             };
@@ -318,6 +320,21 @@ fn add_source_file_macros(node: &Node, text: &str, file_name: &str, items: &mut 
             };
 
             let _ = items.push(item);
+        }
+    }
+}
+
+fn add_macros(src: &SourceNode, items: &mut JsonValue) {
+    add_source_file_macros(src, items);
+
+    let imports = imports::collect_imported_documents(src.uri);
+    let mut docs: Vec<_> = imports.iter().collect();
+    // Approximate bpftrace's alphabetical import order.
+    docs.sort_unstable_by_key(|(uri, _)| *uri);
+    for (uri, doc) in docs {
+        if let Some(tree) = &doc.syntax_tree {
+            let src = SourceNode { uri, text: &doc.text, node: tree.root_node() };
+            add_source_file_macros(&src, items);
         }
     }
 }
@@ -447,14 +464,15 @@ fn add_args_and_retval_keywords(probes: &Probes, items: &mut JsonValue) {
 }
 
 fn add_completion_items_for_block(
-    text: &str,
-    node: &Node,
-    file_name: &str,
+    src: &SourceNode,
     line_nr: usize,
     char_nr: usize,
     probes_opt: Option<Probes>,
     items: &mut JsonValue,
 ) {
+    let text = src.text;
+    let node = &src.node;
+    let file_name = docs::source_file_name(src.uri);
     let macro_def = node.parent().filter(|parent| parent.kind() == "macro_definition");
     if let Some((var_type, var_node)) = parser::is_location_variable(text, node, line_nr, char_nr) {
         let params = if let Some(macro_def) = macro_def.as_ref() {
@@ -477,7 +495,7 @@ fn add_completion_items_for_block(
         let version = bpftrace_major_minor_version();
         bpftrace_stdlib_helpers(items, version);
         add_block_keywords(items, version);
-        add_source_file_macros(node, text, file_name, items);
+        add_macros(src, items);
         add_source_file_defines(node, text, items);
 
         if let Some(macro_def) = macro_def.as_ref()
@@ -492,9 +510,7 @@ fn add_completion_items_for_block(
 }
 
 fn encode_completion_for_action(
-    text: &str,
-    node: &Node,
-    file_name: &str,
+    src: &SourceNode,
     line_nr: usize,
     char_nr: usize,
     probes: Probes,
@@ -504,15 +520,7 @@ fn encode_completion_for_action(
     // TODO preload btf module
     let mut items = JsonValue::new_array();
 
-    add_completion_items_for_block(
-        text,
-        node,
-        file_name,
-        line_nr,
-        char_nr,
-        Some(probes),
-        &mut items,
-    );
+    add_completion_items_for_block(src, line_nr, char_nr, Some(probes), &mut items);
 
     let data = object! {
         "result": {
@@ -525,9 +533,7 @@ fn encode_completion_for_action(
 }
 
 fn encode_completion_for_macro(
-    text: &str,
-    node: &Node,
-    file_name: &str,
+    src: &SourceNode,
     line_nr: usize,
     char_nr: usize,
 ) -> Option<JsonValue> {
@@ -535,7 +541,7 @@ fn encode_completion_for_macro(
 
     let mut items = JsonValue::new_array();
 
-    add_completion_items_for_block(text, node, file_name, line_nr, char_nr, None, &mut items);
+    add_completion_items_for_block(src, line_nr, char_nr, None, &mut items);
 
     let data = object! {
         "result": {
@@ -1098,7 +1104,6 @@ pub fn encode_completion(content: JsonValue) -> JsonValue {
 
     let (text, loc, node, line_str) =
         get_document_state!(text_doc, line_nr, char_nr, encode_no_completion(), COMPL);
-    let file_name = docs::source_file_name(&uri);
 
     if loc == SyntaxLocation::Action || loc == SyntaxLocation::Predicate {
         let probes_vec = parser::find_probes_for_node(&node, text);
@@ -1137,9 +1142,8 @@ pub fn encode_completion(content: JsonValue) -> JsonValue {
                 return data;
             }
         } else {
-            if let Some(data) =
-                encode_completion_for_action(text, &node, file_name, line_nr, char_nr, probes)
-            {
+            let src = SourceNode { uri: &uri, text, node };
+            if let Some(data) = encode_completion_for_action(&src, line_nr, char_nr, probes) {
                 return data;
             }
         }
@@ -1164,7 +1168,8 @@ pub fn encode_completion(content: JsonValue) -> JsonValue {
     if loc == SyntaxLocation::MacroDefinition
         && let Some(data) =
             parser::is_location_macro_body(&node, line_nr, char_nr).and_then(|block_node| {
-                encode_completion_for_macro(text, &block_node, file_name, line_nr, char_nr)
+                let src = SourceNode { uri: &uri, text, node: block_node };
+                encode_completion_for_macro(&src, line_nr, char_nr)
             })
     {
         return data;
