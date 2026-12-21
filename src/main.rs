@@ -391,6 +391,31 @@ fn encode_no_definition() -> JsonValue {
     object! { "result": JsonValue::Null }
 }
 
+fn encode_definition_for_node(src: &imports::SourceNode) -> JsonValue {
+    let start = to_utf16_position(src.text, src.node.start_position());
+    let end = to_utf16_position(src.text, src.node.end_position());
+    log_dbg!(
+        DEFIN,
+        "Found {} definition in {} at ({},{}) - ({},{})",
+        src.node.kind(),
+        src.uri,
+        start.row,
+        start.column,
+        end.row,
+        end.column,
+    );
+
+    object! {
+        "result": {
+            "uri": src.uri,
+            "range": {
+                "start": { "line": start.row, "character": start.column,},
+                "end": {"line": end.row, "character": end.column, },
+            },
+        },
+    }
+}
+
 fn encode_definition(content: JsonValue) -> JsonValue {
     let (uri, line_nr, char_nr) = unpack_text_document_info(content);
 
@@ -415,11 +440,10 @@ fn encode_definition(content: JsonValue) -> JsonValue {
         let macro_name = macro_node.utf8_text(text.as_bytes()).unwrap_or_default();
         log_dbg!(DEFIN, "Definition for macro use: {}", macro_name);
 
-        let all_macros = parser::find_source_file_macros(&main_node, text);
-        log_vdbg!(DEFIN, "All macros definitions: {:?}", all_macros);
-
-        if let Some(entry) = all_macros.into_iter().find(|entry| entry.name() == macro_name) {
-            def_node = parser::find_macro_use_definition(&entry, &macro_node);
+        let src = imports::SourceNode { uri: &uri, text, node: macro_node };
+        let imports = imports::collect_imported_documents(&uri);
+        if let Some(def) = imports::find_macro_definition(&src, &imports) {
+            return encode_definition_for_node(&def);
         }
     }
 
@@ -434,29 +458,7 @@ fn encode_definition(content: JsonValue) -> JsonValue {
     }
 
     if let Some(def) = def_node {
-        let start = to_utf16_position(text, def.start_position());
-        let end = to_utf16_position(text, def.end_position());
-        log_dbg!(
-            DEFIN,
-            "Found {} defintion at ({},{}) - ({},{})",
-            def.kind(),
-            start.row,
-            start.column,
-            end.row,
-            end.column,
-        );
-
-        let data = object! {
-            "result": {
-                "uri": uri.to_string(),
-                "range": {
-                    "start": { "line": start.row, "character": start.column,},
-                    "end": {"line": end.row, "character": end.column, },
-                },
-            },
-        };
-
-        data
+        encode_definition_for_node(&imports::SourceNode { uri: &uri, text, node: def })
     } else {
         encode_no_definition()
     }
@@ -2099,6 +2101,25 @@ begin {
 
         assert_eq!(refs.len(), 1);
         assert_eq!(refs[0]["range"]["start"]["line"], 5);
+    }
+
+    #[test]
+    fn test_reference_macro_excludes_namespaced_call() {
+        let text = r#"
+macro get_prandom_u32() { 1 }
+
+begin {
+  print(get_prandom_u32());
+  print(helper::get_prandom_u32());
+}
+"#;
+        let mut content = document_content_setup(text, 1, 7);
+        content["params"]["context"] = object! { "includeDeclaration": false };
+        let result = encode_references(content);
+        let refs = &result["result"];
+
+        assert_eq!(refs.len(), 1);
+        assert_eq!(refs[0]["range"]["start"]["line"], 4);
     }
 
     #[test]

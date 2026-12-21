@@ -7,6 +7,7 @@ use crate::docs;
 use crate::r#gen::completion::{
     bpftrace_config_variables, bpftrace_probe_providers, bpftrace_stdlib_helpers,
 };
+use crate::imports::{self, SourceNode};
 use crate::log_mod::{self, HOVER};
 use crate::parser::{self, SyntaxLocation, VariableKind};
 use crate::probes::{
@@ -45,8 +46,10 @@ fn encode_hover_for_builtin(node: &Node, text: &str) -> Option<JsonValue> {
     hover_from_completion_items(&items, func)
 }
 
-fn encode_hover_for_macro(node: &Node, text: &str, file_name: &str) -> JsonValue {
-    let Some((detail, documentation)) = docs::get_details_and_docs_for_macro(node, text, file_name)
+fn encode_hover_for_macro(src: &SourceNode) -> JsonValue {
+    let file_name = docs::source_file_name(src.uri);
+    let Some((detail, documentation)) =
+        docs::get_details_and_docs_for_macro(&src.node, src.text, file_name)
     else {
         return object! { "result": JsonValue::Null };
     };
@@ -58,31 +61,16 @@ fn encode_hover_for_macro(node: &Node, text: &str, file_name: &str) -> JsonValue
     }
 }
 
-fn encode_hover_for_identifier(node: &Node, text: &str, file_name: &str) -> JsonValue {
+fn encode_hover_for_identifier(src: &SourceNode) -> JsonValue {
+    let node = &src.node;
+    let text = src.text;
     let empty_data = object! { "result": JsonValue::Null };
     // TODO: identifier can also be a #define name.
-    let Ok(name) = node.utf8_text(text.as_bytes()) else {
-        return empty_data;
-    };
-
-    // bpftrace reserves bare builtin names like `pid` and `arg0`, even when
-    // a local macro shares the name.
-    let builtin_precedence = !parser::is_callee_identifer(node) && parser::is_bare_builtin(name);
-    if builtin_precedence && let Some(hover) = encode_hover_for_builtin(node, text) {
-        return hover;
-    }
-
-    if let Some(macro_def) = parser::find_source_file_macros(node, text)
-        .into_iter()
-        .find(|entry| entry.name() == name)
-        .and_then(|entry| match entry {
-            parser::MacroEntry::Single(definition) => Some(definition.node),
-            parser::MacroEntry::Overloaded(overloads) => {
-                parser::find_macro_overload(&overloads, node)
-            }
-        })
-    {
-        return encode_hover_for_macro(&macro_def, text, file_name);
+    if parser::is_macro_use(node, text) {
+        let imports = imports::collect_imported_documents(src.uri);
+        if let Some(def) = imports::find_macro_definition(src, &imports) {
+            return encode_hover_for_macro(&def);
+        }
     }
 
     encode_hover_for_builtin(node, text).unwrap_or(empty_data)
@@ -298,13 +286,10 @@ fn encode_hover_for_probe_list(
     data
 }
 
-fn encode_hover_for_action_block(
-    node: &Node,
-    text: &str,
-    file_name: &str,
-    line_nr: usize,
-    char_nr: usize,
-) -> JsonValue {
+fn encode_hover_for_action_block(src: &SourceNode, line_nr: usize, char_nr: usize) -> JsonValue {
+    let node = &src.node;
+    let text = src.text;
+    let file_name = docs::source_file_name(src.uri);
     let mut data = object! { "result": JsonValue::Null };
 
     // TODO handle probes with wildcard
@@ -319,7 +304,7 @@ fn encode_hover_for_action_block(
     } else if let Some(var_node) = parser::is_location_scratch_variable(node, line_nr, char_nr) {
         data = encode_hover_for_variable(node, &var_node, text, file_name, VariableKind::Scratch);
     } else if let Some(func) = parser::is_location_call(text, node, line_nr, char_nr) {
-        data = encode_hover_for_identifier(&func, text, file_name);
+        data = encode_hover_for_identifier(&SourceNode { node: func, ..*src });
     } else if let Some(args) = parser::is_location_args_keyword(node, line_nr, char_nr)
         .and_then(|node| node.utf8_text(text.as_bytes()).ok())
     {
@@ -329,7 +314,7 @@ fn encode_hover_for_action_block(
     {
         data = encode_hover_for_field_expression(node, text, vec![retval]);
     } else if let Some(ident) = parser::is_location_identifier(node, line_nr, char_nr) {
-        data = encode_hover_for_identifier(&ident, text, file_name);
+        data = encode_hover_for_identifier(&SourceNode { node: ident, ..*src });
     } else if let Some((field_expr, last_field)) =
         parser::is_location_field_expression(node, line_nr, char_nr)
     {
@@ -343,14 +328,15 @@ fn encode_hover_for_action_block(
 }
 
 fn encode_hover_for_macro_definition(
-    node: &Node,
-    text: &str,
-    file_name: &str,
+    src: &SourceNode,
     line_nr: usize,
     char_nr: usize,
 ) -> JsonValue {
+    let node = &src.node;
+    let text = src.text;
+    let file_name = docs::source_file_name(src.uri);
     if parser::is_location_macro_name(node, line_nr, char_nr).is_some() {
-        return encode_hover_for_macro(node, text, file_name);
+        return encode_hover_for_macro(src);
     }
 
     if let Some(param) =
@@ -374,10 +360,10 @@ fn encode_hover_for_macro_definition(
     } else if let Some(var_node) = parser::is_location_scratch_variable(node, line_nr, char_nr) {
         data = encode_hover_for_variable(node, &var_node, text, file_name, VariableKind::Scratch);
     } else if let Some(func) = parser::is_location_call(text, node, line_nr, char_nr) {
-        data = encode_hover_for_identifier(&func, text, file_name);
+        data = encode_hover_for_identifier(&SourceNode { node: func, ..*src });
     } else if let Some(ident) = parser::is_location_identifier(node, line_nr, char_nr) {
         // TODO: identifier can also be a #define name.
-        data = encode_hover_for_identifier(&ident, text, file_name);
+        data = encode_hover_for_identifier(&SourceNode { node: ident, ..*src });
     }
     data
 }
@@ -416,13 +402,14 @@ pub fn encode_hover(content: JsonValue) -> JsonValue {
 
     let (text, loc, node, _line_str) = get_document_state!(text_doc, line_nr, char_nr, data, HOVER);
     let file_name = docs::source_file_name(&uri);
+    let src = SourceNode { uri: &uri, text, node };
 
     if loc == SyntaxLocation::ProbesList {
         data = encode_hover_for_probe_list(&node, text, line_nr, char_nr)
     } else if loc == SyntaxLocation::Action || loc == SyntaxLocation::Predicate {
-        data = encode_hover_for_action_block(&node, text, file_name, line_nr, char_nr)
+        data = encode_hover_for_action_block(&src, line_nr, char_nr)
     } else if loc == SyntaxLocation::MacroDefinition {
-        data = encode_hover_for_macro_definition(&node, text, file_name, line_nr, char_nr);
+        data = encode_hover_for_macro_definition(&src, line_nr, char_nr);
     } else if loc == SyntaxLocation::MapDeclaration
         && let Some(var_node) = parser::is_location_map_variable(text, &node, line_nr, char_nr)
     {

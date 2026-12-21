@@ -328,14 +328,8 @@ fn add_macros(src: &SourceNode, items: &mut JsonValue) {
     add_source_file_macros(src, items);
 
     let imports = imports::collect_imported_documents(src.uri);
-    let mut docs: Vec<_> = imports.iter().collect();
-    // Approximate bpftrace's alphabetical import order.
-    docs.sort_unstable_by_key(|(uri, _)| *uri);
-    for (uri, doc) in docs {
-        if let Some(tree) = &doc.syntax_tree {
-            let src = SourceNode { uri, text: &doc.text, node: tree.root_node() };
-            add_source_file_macros(&src, items);
-        }
+    for src in imports::imported_sources(&imports) {
+        add_source_file_macros(&src, items);
     }
 }
 

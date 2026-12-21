@@ -10,6 +10,7 @@ use std::{
 
 use crate::{DOCUMENTS_STATE, DocumentsData, DocumentsState, TextDocument, parser};
 
+#[derive(Clone, Copy)]
 pub struct SourceNode<'t> {
     pub uri: &'t str,
     pub text: &'t str,
@@ -235,6 +236,56 @@ pub fn collect_imported_documents(uri: &str) -> HashMap<String, Arc<TextDocument
 
     imports.remove(&root_uri);
     imports
+}
+
+pub fn imported_sources(imports: &HashMap<String, Arc<TextDocument>>) -> Vec<SourceNode<'_>> {
+    let mut docs: Vec<_> = imports.iter().collect();
+    // Approximate bpftrace's alphabetical import order.
+    docs.sort_unstable_by_key(|(uri, _)| *uri);
+    docs.into_iter()
+        .filter_map(|(uri, doc)| {
+            let tree = doc.syntax_tree.as_ref()?;
+            Some(SourceNode { uri, text: &doc.text, node: tree.root_node() })
+        })
+        .collect()
+}
+
+pub fn find_macro_definition<'t>(
+    src: &SourceNode<'t>,
+    imports: &'t HashMap<String, Arc<TextDocument>>,
+) -> Option<SourceNode<'t>> {
+    let name = src.node.utf8_text(src.text.as_bytes()).ok()?;
+    let mut defs = Vec::new();
+    let mut srcs = Vec::new();
+    for source in std::iter::once(*src).chain(imported_sources(imports)) {
+        let Some(entry) = parser::find_source_file_macros(&source.node, source.text)
+            .into_iter()
+            .find(|entry| entry.name() == name)
+        else {
+            continue;
+        };
+
+        let file_defs = match entry {
+            parser::MacroEntry::Single(def) => vec![def],
+            parser::MacroEntry::Overloaded(overloads) => overloads.definitions,
+        };
+        for def in file_defs {
+            srcs.push(SourceNode { node: def.node, ..source });
+            defs.push(def);
+        }
+    }
+
+    // Resolve overloads only after collecting definitions from every file.
+    let entry = match defs.len() {
+        0 => return None,
+        1 => parser::MacroEntry::Single(defs.pop()?),
+        _ => parser::MacroEntry::Overloaded(parser::MacroOverloads {
+            name: name.to_owned(),
+            definitions: defs,
+        }),
+    };
+    let def = parser::find_macro_use_definition(&entry, &src.node)?;
+    srcs.into_iter().find(|source| source.node == def)
 }
 
 #[cfg(test)]
@@ -472,8 +523,8 @@ begin {
   fo;
 }
 "#;
-        let root = dir.write("main.bt", text);
-        dir.write(
+        let root = dir.add_file("main.bt", text);
+        dir.add_file(
             "helpers.bt",
             r#"
 macro foo(@map) {
@@ -508,8 +559,8 @@ macro caller() {
   fo;
 }
 "#;
-        let root = dir.write("main.bt", text);
-        dir.write(
+        let root = dir.add_file("main.bt", text);
+        dir.add_file(
             "helpers.bt",
             r#"
 macro foo(@map) {
@@ -530,6 +581,144 @@ macro foo(@map) {
         assert_eq!(items.len(), 2);
         assert!(items[0]["documentation"].as_str().unwrap().contains("macro foo($x)"));
         assert!(items[1]["documentation"].as_str().unwrap().contains("macro foo(@map)"));
+        DOCUMENTS_STATE.close(&root);
+    }
+
+    #[test]
+    fn test_goto_imported_macro_overload() {
+        let dir = TestDir::new();
+        let text = r#"
+import "helpers.bt";
+macro foo($x) {
+  print($x);
+}
+begin {
+  foo(@hits);
+}
+"#;
+        let root = dir.add_file("main.bt", text);
+        let helper = dir.add_file(
+            "helpers.bt",
+            r#"
+macro foo(@map) { /* é */ print(@map); }
+"#,
+        );
+        DOCUMENTS_STATE.set(root.clone(), text.to_string(), 1);
+
+        let result = crate::encode_definition(json::object! {
+            "params": {
+                "textDocument": { "uri": root.clone() },
+                "position": { "line": 6, "character": 3 },
+            }
+        });
+        assert_eq!(result["result"]["uri"], helper);
+        assert_eq!(result["result"]["range"]["start"]["line"], 1);
+        assert_eq!(result["result"]["range"]["start"]["character"], 0);
+        assert_eq!(result["result"]["range"]["end"]["line"], 1);
+        assert_eq!(result["result"]["range"]["end"]["character"], 40);
+        DOCUMENTS_STATE.close(&root);
+    }
+
+    #[test]
+    fn test_hover_imported_bare_macro_overload() {
+        let dir = TestDir::new();
+        let text = r#"
+import "helpers.bt";
+begin {
+  print(foo);
+}
+"#;
+        let root = dir.add_file("main.bt", text);
+        dir.add_file(
+            "helpers.bt",
+            r#"
+import "other.bt";
+macro foo(x) { x }
+"#,
+        );
+        dir.add_file(
+            "other.bt",
+            r#"
+macro foo() { 1 }
+"#,
+        );
+        DOCUMENTS_STATE.set(root.clone(), text.to_string(), 1);
+
+        let result = crate::hover::encode_hover(json::object! {
+            "params": {
+                "textDocument": { "uri": root.clone() },
+                "position": { "line": 3, "character": 9 },
+            }
+        });
+        let hover = result["result"]["contents"].as_str().unwrap();
+        assert!(hover.contains("Definition at other.bt:2"));
+        assert!(hover.contains("macro foo()"));
+        DOCUMENTS_STATE.close(&root);
+    }
+
+    #[test]
+    fn test_imported_macro_parameter_precedence() {
+        let dir = TestDir::new();
+        let text = r#"
+import "helpers.bt";
+macro caller(foo) {
+  foo
+}
+"#;
+        let root = dir.add_file("main.bt", text);
+        dir.add_file(
+            "helpers.bt",
+            r#"
+macro foo() { 1 }
+"#,
+        );
+        DOCUMENTS_STATE.set(root.clone(), text.to_string(), 1);
+
+        let content = json::object! {
+            "params": {
+                "textDocument": { "uri": root.clone() },
+                "position": { "line": 3, "character": 3 },
+            }
+        };
+        let result = crate::encode_definition(content.clone());
+        assert_eq!(result["result"]["uri"], root);
+        assert_eq!(result["result"]["range"]["start"]["line"], 2);
+
+        let result = crate::hover::encode_hover(content);
+        let hover = result["result"]["contents"].as_str().unwrap();
+        assert!(hover.contains("foo - macro expression parameter"));
+        DOCUMENTS_STATE.close(&root);
+    }
+
+    #[test]
+    fn test_imported_macro_builtin_precedence() {
+        let dir = TestDir::new();
+        let text = r#"
+import "helpers.bt";
+kprobe:vfs_open {
+  print(arg0);
+}
+"#;
+        let root = dir.add_file("main.bt", text);
+        dir.add_file(
+            "helpers.bt",
+            r#"
+macro arg0() { 1 }
+"#,
+        );
+        DOCUMENTS_STATE.set(root.clone(), text.to_string(), 1);
+
+        let content = json::object! {
+            "params": {
+                "textDocument": { "uri": root.clone() },
+                "position": { "line": 3, "character": 9 },
+            }
+        };
+        let result = crate::encode_definition(content.clone());
+        assert!(result["result"].is_null());
+
+        let result = crate::hover::encode_hover(content);
+        assert!(result["result"].is_null());
         DOCUMENTS_STATE.close(&root);
     }
 }

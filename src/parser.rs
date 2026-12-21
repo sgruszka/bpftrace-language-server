@@ -472,6 +472,8 @@ fn is_bare_macro_use(ident: &Node, text: &str, version: (u16, u16)) -> bool {
     let Ok(name) = ident.utf8_text(text.as_bytes()) else {
         return false;
     };
+    // bpftrace reserves bare builtin names like `pid` and `arg0`, even when
+    // a local macro shares the name.
     if ident.is_missing() || is_callee_identifer(ident) || is_bare_builtin(name) {
         return false;
     }
@@ -523,16 +525,28 @@ fn is_bare_macro_use(ident: &Node, text: &str, version: (u16, u16)) -> bool {
     find_expression_parameter(text, &scope, name).is_none()
 }
 
+fn call_namespace<'t>(ident: &Node<'t>) -> Option<&'t str> {
+    ident.parent()?.child_by_field_name("namespace").map(|node| node.kind())
+}
+
+pub fn is_macro_use(ident: &Node, text: &str) -> bool {
+    if is_callee_identifer(ident) {
+        // Namespaced calls refer to BPF helpers or kfuncs.
+        return call_namespace(ident).is_none();
+    }
+
+    is_bare_macro_use(ident, text, bpftrace_major_minor_version())
+}
+
 pub fn is_location_macro_use<'t>(
     text: &str,
     main_node: &'t Node,
     line_nr: usize,
     char_nr: usize,
 ) -> Option<Node<'t>> {
-    is_location_call(text, main_node, line_nr, char_nr).or_else(|| {
-        let ident = identifier_at(main_node, line_nr, char_nr)?;
-        is_bare_macro_use(&ident, text, bpftrace_major_minor_version()).then_some(ident)
-    })
+    is_location_call(text, main_node, line_nr, char_nr)
+        .or_else(|| identifier_at(main_node, line_nr, char_nr))
+        .filter(|ident| is_macro_use(ident, text))
 }
 
 pub fn map_variable_name(source: &str) -> Option<&str> {
@@ -1527,11 +1541,11 @@ where
 }
 
 pub fn find_source_file_func_calls<'t>(
-    this_node: &Node<'t>,
+    name_node: &Node<'t>,
     text: &str,
     macro_name: &str,
 ) -> Vec<Node<'t>> {
-    let Some(source_file) = node_to_source_file(*this_node) else {
+    let Some(source_file) = node_to_source_file(*name_node) else {
         return Vec::new();
     };
     assert_eq!(source_file.kind(), "source_file");
@@ -1541,7 +1555,11 @@ pub fn find_source_file_func_calls<'t>(
     };
 
     let cmp = |a: &str, b: &str| b == a;
-    find_name_in_query_matches(text, &source_file, query, macro_name, None, cmp)
+    // Match calls to the same namespace, including unqualified calls.
+    let namespace = call_namespace(name_node);
+    let mut refs = find_name_in_query_matches(text, &source_file, query, macro_name, None, cmp);
+    refs.retain(|func| call_namespace(func) == namespace);
+    refs
 }
 
 pub fn find_macro_references<'t>(
@@ -1550,6 +1568,10 @@ pub fn find_macro_references<'t>(
     include_declaration: bool,
 ) -> Option<Vec<Node<'t>>> {
     let name = name_node.utf8_text(text.as_bytes()).ok()?;
+    if call_namespace(name_node).is_some() {
+        return Some(find_source_file_func_calls(name_node, text, name));
+    }
+
     let macros = find_source_file_macros(name_node, text);
 
     let Some(entry) = macros.iter().find(|entry| entry.name() == name) else {
@@ -1945,6 +1967,20 @@ begin {
         let ident = is_location_identifier(&tree.root_node(), 2, 17).unwrap();
 
         assert!(is_bare_macro_use(&ident, text, (0, 25)));
+    }
+
+    #[test]
+    fn test_namespaced_call_is_not_macro_use() {
+        let text = r#"
+begin {
+  helper::get_prandom_u32();
+}
+"#;
+        let tree = setup_syntax_tree(text);
+        let root = tree.root_node();
+
+        assert!(is_location_call(text, &root, 2, 11).is_some());
+        assert!(is_location_macro_use(text, &root, 2, 11).is_none());
     }
 
     #[test]
