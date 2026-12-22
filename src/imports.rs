@@ -518,7 +518,7 @@ pub fn find_global_map_variables<'t>(
             let candidate = SourceNode { node, ..source };
             if let Some((_, def)) = vars.iter_mut().find(|(label, _)| label == &name) {
                 if node.parent().is_some_and(|parent| parent.kind() == "map_declaration")
-                    && !def.node.parent().is_some_and(|parent| parent.kind() == "map_declaration")
+                    && def.node.parent().is_none_or(|parent| parent.kind() != "map_declaration")
                 {
                     *def = candidate;
                 }
