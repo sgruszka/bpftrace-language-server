@@ -461,7 +461,7 @@ fn can_be_parameter_identifier(ident: &Node) -> bool {
         && ident.parent().is_some_and(|parent| is_value_identifier(ident, &parent))
 }
 
-fn find_expression_parameter<'t>(
+fn find_macro_expression_parameter<'t>(
     text: &str,
     macro_node: &Node<'t>,
     name: &str,
@@ -495,7 +495,7 @@ pub fn is_location_macro_expression_parameter<'t>(
         return None;
     }
 
-    find_expression_parameter(text, main_node, name)
+    find_macro_expression_parameter(text, main_node, name)
 }
 
 pub fn find_macro_expression_parameter_references<'t>(
@@ -563,8 +563,9 @@ fn is_bare_macro_use(ident: &Node, text: &str, version: (u16, u16)) -> bool {
     }) else {
         return false;
     };
+
     // A macro parameter named foo shadows a global macro named foo.
-    find_expression_parameter(text, &scope, name).is_none()
+    find_macro_expression_parameter(text, &scope, name).is_none()
 }
 
 pub fn is_location_macro_name<'t>(
