@@ -1647,35 +1647,6 @@ pub fn find_probe_in_probes_list<'t>(
     ret
 }
 
-pub fn find_location(tree: &Tree, line_nr: usize, char_nr: usize) -> SyntaxLocation {
-    let root_node = tree.root_node();
-    log_dbg!(PARSE, "Syntax tree\n {}", root_node.to_sexp());
-
-    let pos = Point::new(line_nr, char_nr);
-    let mut node = if let Some(n) = root_node.descendant_for_point_range(pos, pos) {
-        n
-    } else {
-        return SyntaxLocation::SourceFile;
-    };
-
-    // TODO! This might not work correctly when there are errors in syntax tree
-
-    loop {
-        let loc = node_to_syntax_location(&node);
-        if loc != SyntaxLocation::SourceFile {
-            return loc;
-        }
-
-        node = if let Some(n) = node.parent() {
-            n
-        } else {
-            break;
-        };
-    }
-
-    SyntaxLocation::SourceFile
-}
-
 pub fn is_args_or_retval(line_str: &str, char_nr: usize) -> Option<String> {
     let line_upto_char = line_str.get(0..=char_nr)?;
 
@@ -2013,20 +1984,6 @@ begin {
         assert_eq!(probe.child_count(), 3);
         assert_eq!(probe.field_name_for_child(0).unwrap(), "provider");
         assert_eq!(probe.field_name_for_child(2).unwrap(), "function");
-    }
-
-    #[test]
-    fn test_find_location() {
-        let tree = setup_syntax_tree("kprobe:tcp_reset { }\n /* this is block comment */\n");
-
-        let ret = find_location(&tree, 0, 18);
-        assert_eq!(ret, SyntaxLocation::Action);
-
-        let ret = find_location(&tree, 0, 0);
-        assert_eq!(ret, SyntaxLocation::ProbesList);
-
-        let ret = find_location(&tree, 1, 5);
-        assert_eq!(ret, SyntaxLocation::Comment);
     }
 
     #[test]
