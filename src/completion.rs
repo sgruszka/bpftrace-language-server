@@ -511,7 +511,7 @@ fn add_completion_items_for_block(
         add_source_file_defines(node, text, items);
 
         if let Some(macro_def) = macro_def.as_ref()
-            && parser::is_location_call(text, node, line_nr, char_nr).is_none()
+            && parser::is_location_simple_call(text, node, line_nr, char_nr).is_none()
         {
             let params =
                 parser::macro_parameters_collect(macro_def, parser::MacroArgumentKind::Expression);

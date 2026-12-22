@@ -581,16 +581,16 @@ pub fn is_location_macro_use<'t>(
     })
 }
 
+fn is_in_macro(node: &Node) -> bool {
+    std::iter::successors(node.parent(), Node::parent)
+        .any(|parent| parent.kind() == "macro_definition")
+}
+
 pub fn map_variable_name(source: &str) -> Option<&str> {
     let suffix = source.strip_prefix('@')?;
     let end =
         1 + suffix.bytes().take_while(|byte| byte.is_ascii_alphanumeric() || *byte == b'_').count();
     source.get(..end)
-}
-
-fn is_in_macro(node: &Node) -> bool {
-    std::iter::successors(node.parent(), Node::parent)
-        .any(|parent| parent.kind() == "macro_definition")
 }
 
 pub fn is_location_map_variable<'t>(

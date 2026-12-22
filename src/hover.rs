@@ -314,7 +314,7 @@ fn encode_hover_for_action_block(src: &SourceNode, line_nr: usize, char_nr: usiz
         data = encode_hover_for_variable(src, &var_node, VariableKind::Map);
     } else if let Some(var_node) = parser::is_location_scratch_variable(node, line_nr, char_nr) {
         data = encode_hover_for_variable(src, &var_node, VariableKind::Scratch);
-    } else if let Some(func) = parser::is_location_call(text, node, line_nr, char_nr) {
+    } else if let Some(func) = parser::is_location_simple_call(text, node, line_nr, char_nr) {
         data = encode_hover_for_identifier(&SourceNode { node: func, ..*src });
     } else if let Some(args) = parser::is_location_args_keyword(node, line_nr, char_nr)
         .and_then(|node| node.utf8_text(text.as_bytes()).ok())
@@ -372,7 +372,7 @@ fn encode_hover_for_macro_definition(
         data = encode_hover_for_variable(src, &var_node, VariableKind::Map);
     } else if let Some(var_node) = parser::is_location_scratch_variable(node, line_nr, char_nr) {
         data = encode_hover_for_variable(src, &var_node, VariableKind::Scratch);
-    } else if let Some(func) = parser::is_location_call(text, node, line_nr, char_nr) {
+    } else if let Some(func) = parser::is_location_simple_call(text, node, line_nr, char_nr) {
         data = encode_hover_for_identifier(&SourceNode { node: func, ..*src });
     } else if let Some(expr) = parser::is_location_offsetof_expression(node, line_nr, char_nr) {
         data = encode_hover_for_syntax(&expr, text);
