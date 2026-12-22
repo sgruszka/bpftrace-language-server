@@ -1594,7 +1594,7 @@ where
     refs
 }
 
-pub fn find_source_file_func_calls<'t>(
+pub fn find_source_file_calls<'t>(
     name_node: &Node<'t>,
     text: &str,
     macro_name: &str,

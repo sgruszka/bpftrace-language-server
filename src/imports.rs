@@ -399,7 +399,7 @@ pub fn find_macro_references<'t>(
     };
     let callee = parser::is_simple_callee_identifier(&src.node);
     let local_func_refs = || {
-        parser::find_source_file_func_calls(&src.node, src.text, name)
+        parser::find_source_file_calls(&src.node, src.text, name)
             .into_iter()
             .map(|node| SourceNode { node, ..*src })
             .collect()
