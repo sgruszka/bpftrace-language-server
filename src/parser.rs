@@ -609,10 +609,7 @@ pub fn is_location_macro_use<'t>(
     line_nr: usize,
     char_nr: usize,
 ) -> Option<Node<'t>> {
-    is_location_simple_call(text, main_node, line_nr, char_nr).or_else(|| {
-        identifier_at(main_node, line_nr, char_nr)
-            .filter(|ident| is_bare_macro_use(ident, text, bpftrace_major_minor_version()))
-    })
+    identifier_at(main_node, line_nr, char_nr).filter(|ident| is_macro_use(ident, text))
 }
 
 fn is_in_macro(node: &Node) -> bool {
