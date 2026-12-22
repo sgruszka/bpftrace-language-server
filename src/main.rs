@@ -550,12 +550,18 @@ fn encode_references(content: JsonValue) -> JsonValue {
         );
     }
 
-    if let Some(name_node) = parser::is_location_macro_reference(text, &main_node, line_nr, char_nr)
-    {
-        let macro_name = name_node.utf8_text(text.as_bytes()).unwrap_or_default();
+    let macro_node = if main_node.kind() == "macro_definition" {
+        parser::is_location_macro_name(&main_node, line_nr, char_nr)
+    } else {
+        None
+    }
+    .or_else(|| parser::is_location_macro_use(text, &main_node, line_nr, char_nr));
+
+    if let Some(node) = macro_node {
+        let macro_name = node.utf8_text(text.as_bytes()).unwrap_or_default();
         log_dbg!(REFER, "References for macro: {}", macro_name);
         let graphs = imports::collect_reference_graphs(&uri, &text_doc);
-        let src = imports::SourceNode { node: name_node, ..src };
+        let src = imports::SourceNode { node, ..src };
         let refs = imports::find_macro_references(&src, &graphs, incl_decl);
         return encode_references_for_nodes(refs);
     }
@@ -2064,6 +2070,38 @@ macro boo(x, y) {
         let end = &result["result"][3]["range"]["end"];
         assert_eq!(end["line"], 8);
         assert_eq!(end["character"], 5);
+    }
+
+    #[test]
+    fn test_reference_macro_call_inside_macro() {
+        let text = r#"
+macro foo() { 1 }
+macro bar() {
+  foo()
+}
+"#;
+        let result = encode_references(document_content_setup(text, 3, 3));
+        let refs = &result["result"];
+
+        assert_eq!(refs.len(), 2);
+        assert_eq!(refs[0]["range"]["start"]["line"], 1);
+        assert_eq!(refs[1]["range"]["start"]["line"], 3);
+    }
+
+    #[test]
+    fn test_reference_bare_macro_inside_macro() {
+        let text = r#"
+macro foo() { 1 }
+macro bar() {
+  foo
+}
+"#;
+        let result = encode_references(document_content_setup(text, 3, 3));
+        let refs = &result["result"];
+
+        assert_eq!(refs.len(), 2);
+        assert_eq!(refs[0]["range"]["start"]["line"], 1);
+        assert_eq!(refs[1]["range"]["start"]["line"], 3);
     }
 
     #[test]

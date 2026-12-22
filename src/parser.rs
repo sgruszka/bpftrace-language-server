@@ -581,20 +581,6 @@ pub fn is_location_macro_use<'t>(
     })
 }
 
-pub fn is_location_macro_reference<'t>(
-    text: &str,
-    main_node: &'t Node,
-    line_nr: usize,
-    char_nr: usize,
-) -> Option<Node<'t>> {
-    let name = if main_node.kind() == "macro_definition" {
-        is_location_macro_name(main_node, line_nr, char_nr)
-    } else {
-        None
-    };
-    name.or_else(|| is_location_macro_use(text, main_node, line_nr, char_nr))
-}
-
 pub fn map_variable_name(source: &str) -> Option<&str> {
     let suffix = source.strip_prefix('@')?;
     let end =
