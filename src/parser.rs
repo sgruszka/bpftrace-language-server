@@ -388,8 +388,6 @@ pub fn is_location_identifier<'t>(
 ) -> Option<Node<'t>> {
     let node = identifier_at(main_node, line_nr, char_nr)?;
 
-    // TODO: handle hover for offsetof_expression
-
     // Skip field names and `offsetof` operands to avoid treating them as builtins.
     // For example, `comm` names a struct member in '$task->comm' and in 'offsetof(struct task_struct, comm)'
     let parent = node.parent()?;
@@ -406,6 +404,16 @@ pub fn is_location_record_field<'t>(
     char_nr: usize,
 ) -> Option<Node<'t>> {
     record_field_parent(identifier_at(main_node, line_nr, char_nr)?)
+}
+
+pub fn is_location_offsetof_expression<'t>(
+    main_node: &Node<'t>,
+    line_nr: usize,
+    char_nr: usize,
+) -> Option<Node<'t>> {
+    let node = position_to_node(main_node, line_nr, char_nr)?;
+    std::iter::successors(Some(node), Node::parent)
+        .find(|node| node.kind() == "offsetof_expression")
 }
 
 fn record_field_parent(node: Node) -> Option<Node> {
@@ -1016,12 +1024,12 @@ pub fn is_location_field_expression<'t>(
     let node = position_to_node(main_node, line_nr, char_nr)?;
 
     if (node.kind() == "." || node.kind() == "->" || !node.is_error())
-        && node.parent().is_some_and(|n| n.kind() == "field_expression")
+        && let Some(field_expr) = node.parent()
+        && field_expr.kind() == "field_expression"
+        // The argument (base expression i.e. args.) has its own syntax location
+        && field_expr.child_by_field_name("argument") != Some(node)
     {
-        let field_expr = node.parent().unwrap();
-        let last_field = node;
-
-        return Some((field_expr, last_field));
+        return Some((field_expr, node));
     }
 
     // TODO: handle errors properly
@@ -2189,9 +2197,7 @@ f:vmlinux:func {
         assert_eq!(field_expr.kind(), "field_expression");
         assert_eq!(field_expr_to_vec(text, &field_expr, &last_field), vec!["args", ".", "x", "."]);
 
-        let (field_expr, last_field) = is_location_field_expression(&action, 2, 11).unwrap();
-        assert_eq!(field_expr.kind(), "field_expression");
-        assert_eq!(field_expr_to_vec(text, &field_expr, &last_field), vec!["args"]);
+        assert!(is_location_field_expression(&action, 2, 11).is_none());
 
         let x = is_location_field_expression(&action, 2, 6);
         assert_eq!(x, None);

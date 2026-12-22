@@ -324,8 +324,6 @@ fn encode_hover_for_action_block(src: &SourceNode, line_nr: usize, char_nr: usiz
         .and_then(|node| node.utf8_text(text.as_bytes()).ok())
     {
         data = encode_hover_for_field_expression(node, text, vec![retval]);
-    } else if let Some(ident) = parser::is_location_identifier(node, line_nr, char_nr) {
-        data = encode_hover_for_identifier(&SourceNode { node: ident, ..*src });
     } else if let Some((field_expr, last_field)) =
         parser::is_location_field_expression(node, line_nr, char_nr)
     {
@@ -333,6 +331,10 @@ fn encode_hover_for_action_block(src: &SourceNode, line_nr: usize, char_nr: usiz
         if !vec.is_empty() {
             data = encode_hover_for_field_expression(node, text, vec);
         }
+    } else if let Some(expr) = parser::is_location_offsetof_expression(node, line_nr, char_nr) {
+        data = encode_hover_for_syntax(&expr, text);
+    } else if let Some(ident) = parser::is_location_identifier(node, line_nr, char_nr) {
+        data = encode_hover_for_identifier(&SourceNode { node: ident, ..*src });
     }
 
     data
@@ -372,6 +374,8 @@ fn encode_hover_for_macro_definition(
         data = encode_hover_for_variable(src, &var_node, VariableKind::Scratch);
     } else if let Some(func) = parser::is_location_call(text, node, line_nr, char_nr) {
         data = encode_hover_for_identifier(&SourceNode { node: func, ..*src });
+    } else if let Some(expr) = parser::is_location_offsetof_expression(node, line_nr, char_nr) {
+        data = encode_hover_for_syntax(&expr, text);
     } else if let Some(ident) = parser::is_location_identifier(node, line_nr, char_nr) {
         // TODO: identifier can also be a #define name.
         data = encode_hover_for_identifier(&SourceNode { node: ident, ..*src });
@@ -799,19 +803,27 @@ macro bar() {
     }
 
     #[test]
-    fn test_hover_excludes_offsetof_members() {
-        let cases = [
-            ("begin { $n = offsetof(struct task_struct, comm); }", "comm"),
-            ("begin { $n = offsetof(struct task_struct, comm.cpu); }", "comm"),
-            ("begin { $n = offsetof(struct task_struct, comm.cpu); }", "cpu"),
-        ];
+    fn test_hover_for_offsetof_member() {
+        let text = r#"
+begin {
+  $n = offsetof(struct task_struct, comm);
+}
+"#;
+        let result = encode_hover(document_content_setup(text, 2, 36));
+        let hover = result["result"]["contents"].as_str().unwrap();
+        assert!(hover.contains("offsetof(struct task_struct, comm)"));
+    }
 
-        for (text, token) in cases {
-            let json_content = document_content_setup(text, 0, text.find(token).unwrap());
-            let result = encode_hover(json_content);
-
-            assert_eq!(result["result"], JsonValue::Null, "hover on {token:?} in {text:?}");
-        }
+    #[test]
+    fn test_hover_for_nested_offsetof_member() {
+        let text = r#"
+begin {
+  $n = offsetof(struct task_struct, se.exec_start);
+}
+"#;
+        let result = encode_hover(document_content_setup(text, 2, 40));
+        let hover = result["result"]["contents"].as_str().unwrap();
+        assert!(hover.contains("offsetof(struct task_struct, se.exec_start)"));
     }
 
     #[test]
