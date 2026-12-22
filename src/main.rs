@@ -4,7 +4,7 @@
 use json::{self, JsonValue, object};
 
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     io::{self, Read, Write},
     sync::{Arc, LazyLock, Mutex, RwLock, mpsc},
     thread,
@@ -476,23 +476,23 @@ fn encode_no_references() -> JsonValue {
     object! { "result": JsonValue::Null }
 }
 
-fn encode_references_for_nodes<'t>(
-    uri: String,
-    text: &str,
-    ref_nodes: Vec<tree_sitter::Node<'t>>,
-) -> JsonValue {
+fn encode_references_for_nodes(ref_nodes: Vec<imports::SourceNode>) -> JsonValue {
     let mut location = JsonValue::new_array();
 
     if ref_nodes.is_empty() {
         return encode_no_references();
     }
 
-    for node in ref_nodes {
-        let start = to_utf16_position(text, node.start_position());
-        let end = to_utf16_position(text, node.end_position());
+    let mut seen = HashSet::new();
+    for src in ref_nodes {
+        if !seen.insert((src.uri, src.node.start_byte(), src.node.end_byte())) {
+            continue;
+        }
+        let start = to_utf16_position(src.text, src.node.start_position());
+        let end = to_utf16_position(src.text, src.node.end_position());
 
         let loc = object! {
-            "uri": uri.clone(),
+            "uri": src.uri,
             "range": {
                 "start": { "line": start.row, "character": start.column },
                  "end": { "line": end.row, "character": end.column },
@@ -508,27 +508,6 @@ fn encode_references_for_nodes<'t>(
     data
 }
 
-fn get_references_for_macro<'t>(
-    text: &str,
-    loc: parser::SyntaxLocation,
-    main_node: &'t tree_sitter::Node,
-    line_nr: usize,
-    char_nr: usize,
-    incl_decl: bool,
-) -> Option<Vec<tree_sitter::Node<'t>>> {
-    let name_node = if loc == parser::SyntaxLocation::MacroDefinition {
-        parser::is_location_macro_name(main_node, line_nr, char_nr)
-    } else {
-        None
-    }
-    .or_else(|| parser::is_location_macro_use(text, main_node, line_nr, char_nr))?;
-
-    let macro_name = name_node.utf8_text(text.as_bytes()).ok()?;
-    log_dbg!(REFER, "References for macro: {}", macro_name);
-
-    parser::find_macro_references(&name_node, text, incl_decl)
-}
-
 fn encode_references(content: JsonValue) -> JsonValue {
     let incl_decl = content["params"]["context"]["includeDeclaration"].as_bool().unwrap_or(true);
 
@@ -540,32 +519,48 @@ fn encode_references(content: JsonValue) -> JsonValue {
 
     let char_nr = from_utf16_position(&text_doc.text, line_nr, char_nr);
 
-    let (text, loc, main_node, _line_str) =
+    let (text, _loc, main_node, _line_str) =
         get_document_state!(text_doc, line_nr, char_nr, encode_no_references(), REFER);
 
-    if let Some(var) = parser::is_location_map_variable(text, &main_node, line_nr, char_nr)
-        && let Some(ref_nodes) =
-            parser::find_map_variable_references(text, &main_node, &var, incl_decl)
+    let src = imports::SourceNode { uri: &uri, text, node: main_node };
+    let map_var = parser::is_location_map_variable(text, &main_node, line_nr, char_nr);
+    if let Some(var) = map_var
+        && main_node.kind() != "macro_definition"
     {
-        encode_references_for_nodes(uri, text, ref_nodes)
-    } else if let Some(var) = parser::is_location_scratch_variable(&main_node, line_nr, char_nr)
-        && let Some(ref_nodes) =
-            parser::find_scratch_variable_references(text, &main_node, &var, incl_decl)
-    {
-        encode_references_for_nodes(uri, text, ref_nodes)
+        let graphs = imports::collect_reference_graphs(&uri, &text_doc);
+        let src = imports::SourceNode { node: var, ..src };
+        let refs = imports::find_global_map_references(&src, &graphs, incl_decl);
+        return encode_references_for_nodes(refs);
+    }
+
+    let refs = if let Some(var) = map_var {
+        parser::find_map_variable_references(text, &main_node, &var, incl_decl)
+    } else if let Some(var) = parser::is_location_scratch_variable(&main_node, line_nr, char_nr) {
+        parser::find_scratch_variable_references(text, &main_node, &var, incl_decl)
     } else if let Some(param) =
         parser::is_location_macro_expression_parameter(text, &main_node, line_nr, char_nr)
-        && let Some(ref_nodes) =
-            parser::find_macro_expression_parameter_references(text, &main_node, &param, incl_decl)
     {
-        encode_references_for_nodes(uri, text, ref_nodes)
-    } else if let Some(ref_nodes) =
-        get_references_for_macro(text, loc, &main_node, line_nr, char_nr, incl_decl)
-    {
-        encode_references_for_nodes(uri, text, ref_nodes)
+        parser::find_macro_expression_parameter_references(text, &main_node, &param, incl_decl)
     } else {
-        encode_no_references()
+        None
+    };
+    if let Some(refs) = refs {
+        return encode_references_for_nodes(
+            refs.into_iter().map(|node| imports::SourceNode { node, ..src }).collect(),
+        );
     }
+
+    if let Some(name_node) = parser::is_location_macro_reference(text, &main_node, line_nr, char_nr)
+    {
+        let macro_name = name_node.utf8_text(text.as_bytes()).unwrap_or_default();
+        log_dbg!(REFER, "References for macro: {}", macro_name);
+        let graphs = imports::collect_reference_graphs(&uri, &text_doc);
+        let src = imports::SourceNode { node: name_node, ..src };
+        let refs = imports::find_macro_references(&src, &graphs, incl_decl);
+        return encode_references_for_nodes(refs);
+    }
+
+    encode_no_references()
 }
 
 // TODO implement correct codeAction and enable codeActionProvider

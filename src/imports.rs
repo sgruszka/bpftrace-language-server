@@ -1,5 +1,5 @@
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     ffi::OsString,
     fmt::Write,
     fs,
@@ -250,14 +250,105 @@ pub fn imported_sources(imports: &HashMap<String, Arc<TextDocument>>) -> Vec<Sou
         .collect()
 }
 
-pub fn find_macro_definition<'t>(
-    src: &SourceNode<'t>,
-    imports: &'t HashMap<String, Arc<TextDocument>>,
-) -> Option<SourceNode<'t>> {
-    let name = src.node.utf8_text(src.text.as_bytes()).ok()?;
+pub struct ReferenceGraph {
+    root_uri: String,
+    root: Arc<TextDocument>,
+    imports: HashMap<String, Arc<TextDocument>>,
+}
+
+impl ReferenceGraph {
+    fn sources<'t>(&'t self, active: &SourceNode<'t>) -> Vec<SourceNode<'t>> {
+        let mut sources = imported_sources(&self.imports);
+        if let Some(tree) = &self.root.syntax_tree {
+            sources.insert(
+                0,
+                SourceNode { uri: &self.root_uri, text: &self.root.text, node: tree.root_node() },
+            );
+        }
+        let key = canonical_uri(active.uri);
+        for source in &mut sources {
+            if source.uri == key {
+                source.uri = active.uri;
+            }
+        }
+        sources
+    }
+}
+
+fn canonical_uri(uri: &str) -> String {
+    uri_to_path(uri)
+        .map(|path| path_to_uri(&normalize_path(&path)))
+        .unwrap_or_else(|| uri.to_owned())
+}
+
+pub fn collect_reference_graphs(uri: &str, doc: &Arc<TextDocument>) -> Vec<ReferenceGraph> {
+    let key = canonical_uri(uri);
+    // Rebuild reverse imports from open scripts so edits and closed documents
+    // are reflected in each reference request.
+    let mut roots: Vec<_> = DOCUMENTS_STATE
+        .0
+        .read()
+        .unwrap()
+        .map
+        .iter()
+        .filter(|(root_uri, doc)| doc.is_open && *root_uri != uri)
+        .map(|(root_uri, doc)| (root_uri.clone(), doc.clone()))
+        .collect();
+    roots.sort_unstable_by(|a, b| a.0.cmp(&b.0));
+
+    let mut graphs = Vec::new();
+    for (root_uri, root) in roots {
+        if root
+            .syntax_tree
+            .as_ref()
+            .is_none_or(|tree| parser::find_global_imports(tree.root_node()).is_empty())
+        {
+            continue;
+        }
+        let root_key = canonical_uri(&root_uri);
+        if root_key == key {
+            continue;
+        }
+        let mut imports = collect_imported_documents(&root_uri);
+        if imports.contains_key(&key) {
+            // Use the active document's tree for the reference target.
+            imports.insert(key.clone(), doc.clone());
+            graphs.push(ReferenceGraph { root_uri: root_key, root, imports });
+        }
+    }
+
+    if graphs.is_empty() {
+        return vec![ReferenceGraph {
+            root_uri: uri.to_owned(),
+            root: doc.clone(),
+            imports: collect_imported_documents(uri),
+        }];
+    }
+
+    // An open intermediate import uses the importing script's overload set.
+    // Keep roots with distinct import graphs, including cycles.
+    let mut nested = HashSet::new();
+    for graph in &graphs {
+        for other in &graphs {
+            if graph.imports.len() > other.imports.len()
+                && graph.imports.contains_key(&other.root_uri)
+                && other.imports.keys().all(|key| graph.imports.contains_key(key))
+            {
+                nested.insert(other.root_uri.clone());
+            }
+        }
+    }
+    graphs.retain(|graph| !nested.contains(&graph.root_uri));
+    graphs
+}
+
+fn collect_macro_definitions<'t>(
+    sources: impl IntoIterator<Item = SourceNode<'t>>,
+    name: &str,
+) -> Option<(parser::MacroEntry<'t>, Vec<SourceNode<'t>>)> {
     let mut defs = Vec::new();
     let mut srcs = Vec::new();
-    for source in std::iter::once(*src).chain(imported_sources(imports)) {
+    for source in sources {
         let Some(entry) = parser::find_source_file_macros(&source.node, source.text)
             .into_iter()
             .find(|entry| entry.name() == name)
@@ -284,8 +375,102 @@ pub fn find_macro_definition<'t>(
             definitions: defs,
         }),
     };
+    Some((entry, srcs))
+}
+
+pub fn find_macro_definition<'t>(
+    src: &SourceNode<'t>,
+    imports: &'t HashMap<String, Arc<TextDocument>>,
+) -> Option<SourceNode<'t>> {
+    let name = src.node.utf8_text(src.text.as_bytes()).ok()?;
+    let sources = std::iter::once(*src).chain(imported_sources(imports));
+    let (entry, srcs) = collect_macro_definitions(sources, name)?;
     let def = parser::find_macro_use_definition(&entry, &src.node)?;
     srcs.into_iter().find(|source| source.node == def)
+}
+
+pub fn find_macro_references<'t>(
+    src: &SourceNode<'t>,
+    graphs: &'t [ReferenceGraph],
+    include_declaration: bool,
+) -> Vec<SourceNode<'t>> {
+    let Ok(name) = src.node.utf8_text(src.text.as_bytes()) else {
+        return Vec::new();
+    };
+    let callee = parser::is_callee_identifer(&src.node);
+    let local_func_refs = || {
+        parser::find_source_file_func_calls(&src.node, src.text, name)
+            .into_iter()
+            .map(|node| SourceNode { node, ..*src })
+            .collect()
+    };
+    if callee && !parser::is_macro_use(&src.node, src.text) {
+        return local_func_refs();
+    }
+
+    let decl = src.node.parent().filter(|parent| {
+        parent.kind() == "macro_definition" && parent.child_by_field_name("name") == Some(src.node)
+    });
+    let mut found_macro = false;
+    let mut decls = Vec::new();
+    let mut refs = Vec::new();
+    for graph in graphs {
+        let sources = graph.sources(src);
+        let Some((entry, defs)) = collect_macro_definitions(sources.iter().copied(), name) else {
+            continue;
+        };
+        found_macro = true;
+        let Some(def) = decl.or_else(|| parser::find_macro_use_definition(&entry, &src.node))
+        else {
+            continue;
+        };
+        if include_declaration
+            && let Some(src) = defs.iter().find(|source| source.node == def)
+            && let Some(node) = def.child_by_field_name("name")
+        {
+            decls.push(SourceNode { node, ..*src });
+        }
+
+        for source in sources {
+            for node in parser::find_source_file_macro_uses(&source.node, source.text, name) {
+                if parser::find_macro_use_definition(&entry, &node) == Some(def) {
+                    refs.push(SourceNode { node, ..source });
+                }
+            }
+        }
+    }
+
+    if !found_macro && callee {
+        return local_func_refs();
+    }
+    decls.extend(refs);
+    decls
+}
+
+pub fn find_global_map_references<'t>(
+    src: &SourceNode<'t>,
+    graphs: &'t [ReferenceGraph],
+    include_declaration: bool,
+) -> Vec<SourceNode<'t>> {
+    let Some(name) =
+        src.node.utf8_text(src.text.as_bytes()).ok().and_then(parser::map_variable_name)
+    else {
+        return Vec::new();
+    };
+    let mut refs = Vec::new();
+    for graph in graphs {
+        for source in graph.sources(src) {
+            if let Some(nodes) = parser::find_global_map_references(
+                &source.node,
+                source.text,
+                name,
+                include_declaration,
+            ) {
+                refs.extend(nodes.into_iter().map(|node| SourceNode { node, ..source }));
+            }
+        }
+    }
+    refs
 }
 
 pub fn find_map_variable_definition<'t>(
@@ -1004,5 +1189,340 @@ begin {
         assert!(hover.contains("@hits = 2"));
         DOCUMENTS_STATE.close(&root);
         DOCUMENTS_STATE.close(&maps);
+    }
+
+    fn references(uri: &str, line: usize, column: usize, incl_decl: bool) -> json::JsonValue {
+        let result = crate::encode_references(json::object! {
+            "params": {
+                "textDocument": { "uri": uri },
+                "position": { "line": line, "character": column },
+                "context": { "includeDeclaration": incl_decl },
+            }
+        });
+        result["result"].clone()
+    }
+
+    #[test]
+    fn test_references_imported_map_exclude_declaration() {
+        let dir = TestDir::new();
+        let text = r#"
+import "maps.bt";
+begin {
+  print(@hits[0]);
+}
+"#;
+        let root = dir.add_file("main.bt", text);
+        let maps = dir.add_file(
+            "maps.bt",
+            r#"
+let @hits = hash(1024);
+macro save(@hits) {
+  @hits[0] = 2;
+}
+begin {
+  @hits[/* é */ 0] = 1;
+}
+"#,
+        );
+        DOCUMENTS_STATE.set(root.clone(), text.to_string(), 1);
+
+        let refs = references(&root, 3, 9, false);
+        assert_eq!(refs.len(), 2);
+        assert_eq!(refs[0]["uri"], root);
+        assert_eq!(refs[0]["range"]["start"]["line"], 3);
+        assert_eq!(refs[1]["uri"], maps);
+        assert_eq!(refs[1]["range"]["start"]["line"], 6);
+        assert_eq!(refs[1]["range"]["start"]["character"], 2);
+        assert_eq!(refs[1]["range"]["end"]["character"], 18);
+        DOCUMENTS_STATE.close(&root);
+    }
+
+    #[test]
+    fn test_references_map_from_shared_import() {
+        let dir = TestDir::new();
+        let text = r#"
+let @hits = hash(1024);
+begin {
+  @hits[0] = 1;
+}
+"#;
+        let maps = dir.add_file("maps.bt", text);
+        let main_text = r#"
+import "maps.bt";
+begin {
+  print(@hits[0]);
+}
+"#;
+        let a = dir.add_file("a.bt", main_text);
+        let b = dir.add_file("b.bt", main_text);
+        let other_text = r#"
+begin {
+  @hits[0] = 2;
+}
+"#;
+        let other = dir.add_file("other.bt", other_text);
+        DOCUMENTS_STATE.set(maps.clone(), text.to_string(), 1);
+        DOCUMENTS_STATE.set(a.clone(), main_text.to_string(), 1);
+        DOCUMENTS_STATE.set(b.clone(), main_text.to_string(), 1);
+        DOCUMENTS_STATE.set(other.clone(), other_text.to_string(), 1);
+
+        let refs = references(&maps, 1, 5, true);
+        assert_eq!(refs.len(), 4);
+        assert_eq!(refs.members().filter(|loc| loc["uri"] == maps).count(), 2);
+        assert!(refs.members().any(|loc| loc["uri"] == maps && loc["range"]["start"]["line"] == 1));
+        assert!(refs.members().any(|loc| loc["uri"] == a));
+        assert!(refs.members().any(|loc| loc["uri"] == b));
+        DOCUMENTS_STATE.close(&maps);
+        DOCUMENTS_STATE.close(&a);
+        DOCUMENTS_STATE.close(&b);
+        DOCUMENTS_STATE.close(&other);
+    }
+
+    #[test]
+    fn test_references_map_from_main_script() {
+        let dir = TestDir::new();
+        let text = r#"
+import "maps.bt";
+begin {
+  print(@hits);
+}
+"#;
+        let a = dir.add_file("a.bt", text);
+        let b = dir.add_file("b.bt", text);
+        let maps = dir.add_file(
+            "maps.bt",
+            r#"
+begin {
+  @hits = 1;
+}
+"#,
+        );
+        DOCUMENTS_STATE.set(a.clone(), text.to_string(), 1);
+        DOCUMENTS_STATE.set(b.clone(), text.to_string(), 1);
+
+        let refs = references(&a, 3, 9, true);
+        assert_eq!(refs.len(), 2);
+        assert_eq!(refs[0]["uri"], a);
+        assert_eq!(refs[1]["uri"], maps);
+        DOCUMENTS_STATE.close(&a);
+        DOCUMENTS_STATE.close(&b);
+    }
+
+    #[test]
+    fn test_references_imported_map_parameter() {
+        let dir = TestDir::new();
+        let text = r#"
+macro save(@hits) {
+  @hits[0] = 1;
+}
+"#;
+        let helper = dir.add_file("helpers.bt", text);
+        let root_text = r#"
+import "helpers.bt";
+begin {
+  save(@hits);
+  print(@hits);
+}
+"#;
+        let root = dir.add_file("main.bt", root_text);
+        DOCUMENTS_STATE.set(helper.clone(), text.to_string(), 1);
+        DOCUMENTS_STATE.set(root.clone(), root_text.to_string(), 1);
+
+        let refs = references(&helper, 2, 3, false);
+        assert_eq!(refs.len(), 1);
+        assert_eq!(refs[0]["uri"], helper);
+        assert_eq!(refs[0]["range"]["start"]["line"], 2);
+        DOCUMENTS_STATE.close(&helper);
+        DOCUMENTS_STATE.close(&root);
+    }
+
+    #[test]
+    fn test_references_imported_macro_overload() {
+        let dir = TestDir::new();
+        let text = r#"
+import "helpers.bt";
+macro foo($x) { $x }
+begin {
+  foo(@hits);
+  foo($value);
+}
+"#;
+        let root = dir.add_file("main.bt", text);
+        let helper = dir.add_file(
+            "helpers.bt",
+            r#"
+macro foo(@map) { @map[0] }
+macro caller(@map) {
+  /* é */ foo(@map)
+}
+"#,
+        );
+        DOCUMENTS_STATE.set(root.clone(), text.to_string(), 1);
+
+        let refs = references(&root, 4, 3, true);
+        assert_eq!(refs.len(), 3);
+        assert_eq!(refs[0]["uri"], helper);
+        assert_eq!(refs[0]["range"]["start"]["line"], 1);
+        assert_eq!(refs[0]["range"]["start"]["character"], 6);
+        assert_eq!(refs[1]["uri"], root);
+        assert_eq!(refs[1]["range"]["start"]["line"], 4);
+        assert_eq!(refs[2]["uri"], helper);
+        assert_eq!(refs[2]["range"]["start"]["line"], 3);
+        assert_eq!(refs[2]["range"]["start"]["character"], 10);
+        assert_eq!(refs[2]["range"]["end"]["character"], 13);
+        DOCUMENTS_STATE.close(&root);
+    }
+
+    #[test]
+    fn test_references_macro_overload_from_shared_import() {
+        let dir = TestDir::new();
+        let text = r#"
+macro foo(x) { x }
+macro caller() { foo(1) }
+"#;
+        let helper = dir.add_file("helpers.bt", text);
+        let a_text = r#"
+import "helpers.bt";
+macro foo($x) { $x }
+begin {
+  foo($value);
+  foo(@hits);
+}
+"#;
+        let a = dir.add_file("a.bt", a_text);
+        let b_text = r#"
+import "helpers.bt";
+macro foo(@map) { @map[0] }
+begin {
+  foo($value);
+  foo(@hits);
+}
+"#;
+        let b = dir.add_file("b.bt", b_text);
+        let other_text = r#"
+macro foo(x) { x }
+begin {
+  foo(1);
+}
+"#;
+        let other = dir.add_file("other.bt", other_text);
+        DOCUMENTS_STATE.set(helper.clone(), text.to_string(), 1);
+        DOCUMENTS_STATE.set(a.clone(), a_text.to_string(), 1);
+        DOCUMENTS_STATE.set(b.clone(), b_text.to_string(), 1);
+        DOCUMENTS_STATE.set(other.clone(), other_text.to_string(), 1);
+
+        let refs = references(&helper, 1, 7, false);
+        assert_eq!(refs.len(), 3);
+        assert!(refs.members().any(|loc| loc["uri"] == a && loc["range"]["start"]["line"] == 5));
+        assert!(refs.members().any(|loc| loc["uri"] == b && loc["range"]["start"]["line"] == 4));
+        assert!(
+            refs.members().any(|loc| loc["uri"] == helper && loc["range"]["start"]["line"] == 2)
+        );
+        DOCUMENTS_STATE.close(&helper);
+        DOCUMENTS_STATE.close(&a);
+        DOCUMENTS_STATE.close(&b);
+        DOCUMENTS_STATE.close(&other);
+    }
+
+    #[test]
+    fn test_references_bare_macro_from_imported_probe() {
+        let dir = TestDir::new();
+        let text = r#"
+begin {
+  print(foo);
+}
+"#;
+        let helper = dir.add_file("helpers.bt", text);
+        let root_text = r#"
+import "helpers.bt";
+macro foo() { 1 }
+begin {
+  print(foo());
+}
+"#;
+        let root = dir.add_file("main.bt", root_text);
+        DOCUMENTS_STATE.set(helper.clone(), text.to_string(), 1);
+        DOCUMENTS_STATE.set(root.clone(), root_text.to_string(), 1);
+
+        let refs = references(&helper, 2, 9, true);
+        assert_eq!(refs.len(), 3);
+        assert_eq!(refs[0]["uri"], root);
+        assert_eq!(refs[0]["range"]["start"]["line"], 2);
+        assert_eq!(refs[1]["uri"], root);
+        assert_eq!(refs[1]["range"]["start"]["line"], 4);
+        assert_eq!(refs[2]["uri"], helper);
+        assert_eq!(refs[2]["range"]["start"]["line"], 2);
+        DOCUMENTS_STATE.close(&helper);
+        DOCUMENTS_STATE.close(&root);
+    }
+
+    #[test]
+    fn test_references_macro_from_nested_import() {
+        let dir = TestDir::new();
+        let text = r#"
+macro foo(@map) { @map[0] }
+"#;
+        let leaf = dir.add_file("leaf.bt", text);
+        let mid_text = r#"
+import "leaf.bt";
+begin {
+  foo($value);
+}
+"#;
+        let mid = dir.add_file("mid.bt", mid_text);
+        let root_text = r#"
+import "mid.bt";
+macro foo($x) { $x }
+begin {
+  foo(@hits);
+}
+"#;
+        let root = dir.add_file("main.bt", root_text);
+        DOCUMENTS_STATE.set(leaf.clone(), text.to_string(), 1);
+        DOCUMENTS_STATE.set(mid.clone(), mid_text.to_string(), 1);
+        DOCUMENTS_STATE.set(root.clone(), root_text.to_string(), 1);
+
+        let refs = references(&leaf, 1, 7, false);
+        assert_eq!(refs.len(), 1);
+        assert_eq!(refs[0]["uri"], root);
+        assert_eq!(refs[0]["range"]["start"]["line"], 4);
+        DOCUMENTS_STATE.close(&leaf);
+        DOCUMENTS_STATE.close(&mid);
+        DOCUMENTS_STATE.close(&root);
+    }
+
+    #[test]
+    fn test_references_after_import_removed() {
+        let dir = TestDir::new();
+        let text = r#"
+begin {
+  @hits = 1;
+}
+"#;
+        let maps = dir.add_file("maps.bt", text);
+        let root_text = r#"
+import "maps.bt";
+begin {
+  print(@hits);
+}
+"#;
+        let root = dir.add_file("main.bt", root_text);
+        DOCUMENTS_STATE.set(maps.clone(), text.to_string(), 1);
+        DOCUMENTS_STATE.set(root.clone(), root_text.to_string(), 1);
+
+        let refs = references(&maps, 2, 3, true);
+        assert_eq!(refs.len(), 2);
+
+        let root_text = r#"
+begin {
+  @hits = 2;
+}
+"#;
+        DOCUMENTS_STATE.set(root.clone(), root_text.to_string(), 2);
+        let refs = references(&maps, 2, 3, true);
+        assert_eq!(refs.len(), 1);
+        assert_eq!(refs[0]["uri"], maps);
+        DOCUMENTS_STATE.close(&maps);
+        DOCUMENTS_STATE.close(&root);
     }
 }

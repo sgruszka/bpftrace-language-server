@@ -549,6 +549,20 @@ pub fn is_location_macro_use<'t>(
         .filter(|ident| is_macro_use(ident, text))
 }
 
+pub fn is_location_macro_reference<'t>(
+    text: &str,
+    main_node: &'t Node,
+    line_nr: usize,
+    char_nr: usize,
+) -> Option<Node<'t>> {
+    let name = if main_node.kind() == "macro_definition" {
+        is_location_macro_name(main_node, line_nr, char_nr)
+    } else {
+        None
+    };
+    name.or_else(|| is_location_macro_use(text, main_node, line_nr, char_nr))
+}
+
 pub fn map_variable_name(source: &str) -> Option<&str> {
     let suffix = source.strip_prefix('@')?;
     let end =
@@ -620,15 +634,23 @@ pub fn find_map_variable_references<'t>(
     include_declaration: bool,
 ) -> Option<Vec<Node<'t>>> {
     let name = map_variable_name(var.utf8_text(text.as_bytes()).ok()?)?;
+    if main_node.kind() != "macro_definition" {
+        return find_global_map_references(main_node, text, name, include_declaration);
+    }
+
+    find_map_references(main_node, text, name, include_declaration)
+}
+
+fn find_map_references<'t>(
+    scope: &Node<'t>,
+    text: &str,
+    name: &str,
+    include_declaration: bool,
+) -> Option<Vec<Node<'t>>> {
     let query = BPFTRACE_PARSER.map_variables.as_ref()?;
-    let scope = if main_node.kind() == "macro_definition" {
-        *main_node
-    } else {
-        node_to_source_file(*main_node)?
-    };
 
     let cmp = |map_full_name: &str, name: &str| map_variable_name(map_full_name) == Some(name);
-    let mut refs = find_name_in_query_matches(text, &scope, query, name, None, cmp);
+    let mut refs = find_name_in_query_matches(text, scope, query, name, None, cmp);
     if scope.kind() == "source_file" {
         refs.retain(|node| !is_in_macro(node));
     }
@@ -640,6 +662,16 @@ pub fn find_map_variable_references<'t>(
         });
     }
     Some(refs)
+}
+
+pub fn find_global_map_references<'t>(
+    node: &Node<'t>,
+    text: &str,
+    name: &str,
+    include_declaration: bool,
+) -> Option<Vec<Node<'t>>> {
+    let scope = node_to_source_file(*node)?;
+    find_map_references(&scope, text, name, include_declaration)
 }
 
 fn scratch_variable_scope_range(var: Node, scope: &Node) -> Option<Range<usize>> {
@@ -1560,52 +1592,19 @@ pub fn find_source_file_func_calls<'t>(
     refs
 }
 
-pub fn find_macro_references<'t>(
-    name_node: &Node<'t>,
-    text: &str,
-    include_declaration: bool,
-) -> Option<Vec<Node<'t>>> {
-    let name = name_node.utf8_text(text.as_bytes()).ok()?;
-    if call_namespace(name_node).is_some() {
-        return Some(find_source_file_func_calls(name_node, text, name));
-    }
-
-    let macros = find_source_file_macros(name_node, text);
-
-    let Some(entry) = macros.iter().find(|entry| entry.name() == name) else {
-        return is_callee_identifer(name_node)
-            .then(|| find_source_file_func_calls(name_node, text, name));
+pub fn find_source_file_macro_uses<'t>(node: &Node<'t>, text: &str, name: &str) -> Vec<Node<'t>> {
+    let Some(source) = node_to_source_file(*node) else {
+        return Vec::new();
+    };
+    let Some(query) = BPFTRACE_PARSER.identifiers.as_ref() else {
+        return Vec::new();
     };
 
-    let parent = name_node.parent()?;
-    let definition = if parent.kind() == "macro_definition"
-        && parent.child_by_field_name("name") == Some(*name_node)
-    {
-        parent
-    } else {
-        find_macro_use_definition(entry, name_node)?
-    };
-
-    let mut refs = find_source_file_func_calls(name_node, text, name);
-    refs.retain(|func| find_macro_use_definition(entry, func) == Some(definition));
-    if macro_parameter_kinds(&definition).as_deref() == Some(&[])
-        && let Some(source) = node_to_source_file(*name_node)
-        && let Some(query) = BPFTRACE_PARSER.identifiers.as_ref()
-    {
-        let bare_uses =
-            find_name_in_query_matches(text, &source, query, name, None, |left, right| {
-                left == right
-            });
-        let version = bpftrace_major_minor_version();
-        refs.extend(bare_uses.into_iter().filter(|ident| is_bare_macro_use(ident, text, version)));
-        refs.sort_by_key(Node::start_byte);
-    }
-
-    if include_declaration && let Some(name) = definition.child_by_field_name("name") {
-        refs.insert(0, name);
-    }
-
-    Some(refs)
+    let mut refs =
+        find_name_in_query_matches(text, &source, query, name, None, |left, right| left == right);
+    refs.retain(|ident| is_macro_use(ident, text));
+    refs.sort_by_key(Node::start_byte);
+    refs
 }
 
 pub fn find_probes_vec_for_error(error_node: &Node, text: &str) -> Vec<String> {
