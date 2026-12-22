@@ -292,10 +292,37 @@ pub fn is_location_call<'t>(
     location_within_query_match(text, main_node, query, line_nr, char_nr)
 }
 
-pub fn is_callee_identifer(node: &Node) -> bool {
+pub fn is_location_simple_call<'t>(
+    text: &str,
+    main_node: &'t Node,
+    line_nr: usize,
+    char_nr: usize,
+) -> Option<Node<'t>> {
+    is_location_call(text, main_node, line_nr, char_nr).filter(is_simple_callee_identifier)
+}
+
+#[allow(dead_code)]
+pub fn is_location_namespaced_call<'t>(
+    text: &str,
+    main_node: &'t Node,
+    line_nr: usize,
+    char_nr: usize,
+) -> Option<Node<'t>> {
+    is_location_call(text, main_node, line_nr, char_nr).filter(is_namespaced_callee_identifier)
+}
+
+pub fn is_callee_identifier(node: &Node) -> bool {
     node.parent().is_some_and(|parent| {
         parent.kind() == "call_expression" && parent.child_by_field_name("function") == Some(*node)
     })
+}
+
+pub fn is_simple_callee_identifier(node: &Node) -> bool {
+    is_callee_identifier(node) && call_namespace(node).is_none()
+}
+
+pub fn is_namespaced_callee_identifier(node: &Node) -> bool {
+    is_callee_identifier(node) && call_namespace(node).is_some()
 }
 
 pub fn is_bare_builtin(name: &str) -> bool {
@@ -397,7 +424,7 @@ fn is_expression_parameter_identifier(ident: &Node) -> bool {
         return false;
     };
     if ident.is_missing()
-        || is_callee_identifer(ident)
+        || is_callee_identifier(ident)
         || matches!(parent.kind(), "macro_definition" | "offsetof_expression" | "union_type")
         || ["field", "namespace", "name"]
             .into_iter()
@@ -474,7 +501,7 @@ fn is_bare_macro_use(ident: &Node, text: &str, version: (u16, u16)) -> bool {
     };
     // bpftrace reserves bare builtin names like `pid` and `arg0`, even when
     // a local macro shares the name.
-    if ident.is_missing() || is_callee_identifer(ident) || is_bare_builtin(name) {
+    if ident.is_missing() || is_callee_identifier(ident) || is_bare_builtin(name) {
         return false;
     }
 
@@ -530,12 +557,8 @@ fn call_namespace<'t>(ident: &Node<'t>) -> Option<&'t str> {
 }
 
 pub fn is_macro_use(ident: &Node, text: &str) -> bool {
-    if is_callee_identifer(ident) {
-        // Namespaced calls refer to BPF helpers or kfuncs.
-        return call_namespace(ident).is_none();
-    }
-
-    is_bare_macro_use(ident, text, bpftrace_major_minor_version())
+    is_simple_callee_identifier(ident)
+        || is_bare_macro_use(ident, text, bpftrace_major_minor_version())
 }
 
 pub fn is_location_macro_use<'t>(
@@ -544,9 +567,10 @@ pub fn is_location_macro_use<'t>(
     line_nr: usize,
     char_nr: usize,
 ) -> Option<Node<'t>> {
-    is_location_call(text, main_node, line_nr, char_nr)
-        .or_else(|| identifier_at(main_node, line_nr, char_nr))
-        .filter(|ident| is_macro_use(ident, text))
+    is_location_simple_call(text, main_node, line_nr, char_nr).or_else(|| {
+        identifier_at(main_node, line_nr, char_nr)
+            .filter(|ident| is_bare_macro_use(ident, text, bpftrace_major_minor_version()))
+    })
 }
 
 pub fn is_location_macro_reference<'t>(
@@ -1434,7 +1458,7 @@ pub fn find_macro_overload<'t>(
     overloads: &MacroOverloads<'t>,
     function: &Node,
 ) -> Option<Node<'t>> {
-    let arguments = if is_callee_identifer(function) {
+    let arguments = if is_callee_identifier(function) {
         let args = function.parent()?.child_by_field_name("arguments")?;
         if args.has_error() || args.is_missing() {
             return None;
@@ -1466,7 +1490,7 @@ pub fn find_macro_overload<'t>(
 pub fn find_macro_use_definition<'t>(entry: &MacroEntry<'t>, usage: &Node) -> Option<Node<'t>> {
     match entry {
         MacroEntry::Single(def)
-            if is_callee_identifer(usage) || def.parameters.as_deref() == Some(&[]) =>
+            if is_callee_identifier(usage) || def.parameters.as_deref() == Some(&[]) =>
         {
             Some(def.node)
         }
@@ -1948,6 +1972,11 @@ begin {
         let root = tree.root_node();
 
         assert!(is_location_call(text, &root, 2, 11).is_some());
+        let func = is_location_namespaced_call(text, &root, 2, 11).unwrap();
+        assert!(is_callee_identifier(&func));
+        assert!(is_namespaced_callee_identifier(&func));
+        assert!(!is_simple_callee_identifier(&func));
+        assert!(is_location_simple_call(text, &root, 2, 11).is_none());
         assert!(is_location_macro_use(text, &root, 2, 11).is_none());
     }
 
@@ -2120,9 +2149,13 @@ kfunc:vmlinux:posix_timer_fn {
         assert_eq!(probes.len(), 1);
         assert_eq!(probes[0], "kfunc:vmlinux:posix_timer_fn");
 
-        let func_call = is_location_call(text, &action, 4, 8).unwrap();
+        let func_call = is_location_simple_call(text, &action, 4, 8).unwrap();
         assert_eq!(func_call.kind(), "identifier");
         assert_eq!(func_call.utf8_text(text.as_bytes()).unwrap(), "printf");
+        assert!(is_callee_identifier(&func_call));
+        assert!(is_simple_callee_identifier(&func_call));
+        assert!(!is_namespaced_callee_identifier(&func_call));
+        assert!(is_location_namespaced_call(text, &action, 4, 8).is_none());
     }
 
     #[test]
