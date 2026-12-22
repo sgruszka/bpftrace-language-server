@@ -311,6 +311,10 @@ pub fn is_location_namespaced_call<'t>(
     is_location_call(text, main_node, line_nr, char_nr).filter(is_namespaced_callee_identifier)
 }
 
+fn call_namespace<'t>(ident: &Node<'t>) -> Option<&'t str> {
+    ident.parent()?.child_by_field_name("namespace").map(|node| node.kind())
+}
+
 pub fn is_callee_identifier(node: &Node) -> bool {
     node.parent().is_some_and(|parent| {
         parent.kind() == "call_expression" && parent.child_by_field_name("function") == Some(*node)
@@ -560,10 +564,40 @@ fn is_bare_macro_use(ident: &Node, text: &str, version: (u16, u16)) -> bool {
     find_expression_parameter(text, &scope, name).is_none()
 }
 
-fn call_namespace<'t>(ident: &Node<'t>) -> Option<&'t str> {
-    ident.parent()?.child_by_field_name("namespace").map(|node| node.kind())
+pub fn is_location_macro_name<'t>(
+    macro_node: &'t Node,
+    line_nr: usize,
+    char_nr: usize,
+) -> Option<Node<'t>> {
+    assert_eq!(macro_node.kind(), "macro_definition");
+    let name_node = macro_node.child_by_field_name("name")?;
+
+    let pos = postition_relative_to_node(&name_node, line_nr, char_nr);
+    if pos == Position::Within {
+        return Some(name_node);
+    }
+
+    None
 }
 
+pub fn is_location_macro_body<'t>(
+    macro_node: &'t Node,
+    line_nr: usize,
+    char_nr: usize,
+) -> Option<Node<'t>> {
+    assert_eq!(macro_node.kind(), "macro_definition");
+    let block_node = macro_node.child_by_field_name("body")?;
+
+    let pos = postition_relative_to_node(&block_node, line_nr, char_nr);
+    if pos == Position::Within
+        || (pos == Position::After
+            && recover_incomplete_node(*macro_node, line_nr, char_nr) == Some(*macro_node))
+    {
+        return Some(block_node);
+    }
+
+    None
+}
 pub fn is_macro_use(ident: &Node, text: &str) -> bool {
     is_simple_callee_identifier(ident)
         || is_bare_macro_use(ident, text, bpftrace_major_minor_version())
@@ -797,25 +831,6 @@ pub fn find_scratch_variable_references<'t>(
     )
 }
 
-pub fn is_location_macro_body<'t>(
-    macro_node: &'t Node,
-    line_nr: usize,
-    char_nr: usize,
-) -> Option<Node<'t>> {
-    assert_eq!(macro_node.kind(), "macro_definition");
-    let block_node = macro_node.child_by_field_name("body")?;
-
-    let pos = postition_relative_to_node(&block_node, line_nr, char_nr);
-    if pos == Position::Within
-        || (pos == Position::After
-            && recover_incomplete_node(*macro_node, line_nr, char_nr) == Some(*macro_node))
-    {
-        return Some(block_node);
-    }
-
-    None
-}
-
 #[derive(Default)]
 struct ScriptSectionBounds {
     preamble_end: Point,
@@ -911,22 +926,6 @@ pub fn is_location_preamble_item(node: &Node, text: &str, line_nr: usize, char_n
             && child.parent().is_some_and(|parent| parent.kind() == "preamble")
             && postition_relative_to_node(&child, line_nr, char_nr) == Position::Within
     })
-}
-
-pub fn is_location_macro_name<'t>(
-    macro_node: &'t Node,
-    line_nr: usize,
-    char_nr: usize,
-) -> Option<Node<'t>> {
-    assert_eq!(macro_node.kind(), "macro_definition");
-    let name_node = macro_node.child_by_field_name("name")?;
-
-    let pos = postition_relative_to_node(&name_node, line_nr, char_nr);
-    if pos == Position::Within {
-        return Some(name_node);
-    }
-
-    None
 }
 
 pub fn is_location_probe_provider<'t>(
