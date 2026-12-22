@@ -431,13 +431,18 @@ fn record_field_parent(node: Node) -> Option<Node> {
     (field == Some(node)).then_some(record)
 }
 
-fn is_expression_parameter_identifier(ident: &Node) -> bool {
-    let Some(parent) = ident.parent() else {
+// Check whether an identifier can represent a value in an expression.
+// Accept `foo` in `print(foo)` or `$x = foo + 1`.
+// Reject `comm` in `$task->comm` and `task_struct` in `(struct task_struct *)arg0`.
+fn is_value_identifier(ident: &Node, parent: &Node) -> bool {
+    // Ignore incomplete identifiers during editing.
+    if ident.is_missing() {
         return false;
-    };
-    if ident.is_missing()
-        || is_callee_identifier(ident)
-        || matches!(parent.kind(), "macro_definition" | "offsetof_expression" | "union_type")
+    }
+
+    // Exclude macro declaration names, offsetof operands and union types.
+    // Also skip field names such as `$task->comm` and named argument labels.
+    if matches!(parent.kind(), "macro_definition" | "offsetof_expression" | "union_type")
         || ["field", "namespace", "name"]
             .into_iter()
             .any(|field| parent.child_by_field_name(field) == Some(*ident))
@@ -445,8 +450,15 @@ fn is_expression_parameter_identifier(ident: &Node) -> bool {
         return false;
     }
 
+    // Exclude record labels such as `comm` in `(comm = 1, cpu = 2)` and type names.
     let pos = ident.start_position();
     record_field_parent(*ident).is_none() && is_location_type(ident, pos.row, pos.column).is_none()
+}
+
+// Check whether an identifier can be a macro expression parameter or a use of one.
+fn can_be_parameter_identifier(ident: &Node) -> bool {
+    !is_callee_identifier(ident)
+        && ident.parent().is_some_and(|parent| is_value_identifier(ident, &parent))
 }
 
 fn find_expression_parameter<'t>(
@@ -474,7 +486,7 @@ pub fn is_location_macro_expression_parameter<'t>(
     }
 
     let ident = identifier_at(main_node, line_nr, char_nr)?;
-    if !is_expression_parameter_identifier(&ident) {
+    if !can_be_parameter_identifier(&ident) {
         return None;
     }
 
@@ -490,51 +502,47 @@ pub fn find_macro_expression_parameter_references<'t>(
     text: &str,
     macro_node: &Node<'t>,
     param: &Node<'t>,
-    include_declaration: bool,
+    incl_decl: bool,
 ) -> Option<Vec<Node<'t>>> {
     let body = macro_node.child_by_field_name("body")?;
     let query = BPFTRACE_PARSER.identifiers.as_ref()?;
     let name = param.utf8_text(text.as_bytes()).ok()?;
     let mut refs = Vec::new();
-    if include_declaration {
+    if incl_decl {
         refs.push(*param);
     }
     if !is_bare_builtin(name) {
-        let uses =
-            find_name_in_query_matches(text, &body, query, name, None, |left, right| left == right);
-        refs.extend(uses.into_iter().filter(is_expression_parameter_identifier));
+        let uses = find_name_in_query_matches(text, &body, query, name, None, |l, r| l == r);
+        refs.extend(uses.into_iter().filter(can_be_parameter_identifier));
     }
     Some(refs)
 }
 
 fn is_bare_macro_use(ident: &Node, text: &str, version: (u16, u16)) -> bool {
+    assert!(!is_callee_identifier(ident));
+
     let Ok(name) = ident.utf8_text(text.as_bytes()) else {
         return false;
     };
+
     // bpftrace reserves bare builtin names like `pid` and `arg0`, even when
     // a local macro shares the name.
-    if ident.is_missing() || is_callee_identifier(ident) || is_bare_builtin(name) {
+    if is_bare_builtin(name) {
         return false;
     }
 
-    // Since 0.26, parentheses around a bare type operand preserve its type lookup.
+    // Since 0.26, parentheses around a bare type operand such as sizeof((foo))
+    // preserve its type lookup.
     let skip_grouping = version >= (0, 26);
     let Some(parent) = std::iter::successors(ident.parent(), Node::parent)
         .find(|parent| !skip_grouping || parent.kind() != "parenthesized_expression")
     else {
         return false;
     };
-    if matches!(
-        parent.kind(),
-        "macro_definition"
-            | "macro_parameters"
-            | "sizeof_expression"
-            | "typeof_expression"
-            | "offsetof_expression"
-            | "union_type"
-    ) || ["field", "namespace", "name"]
-        .into_iter()
-        .any(|field| parent.child_by_field_name(field) == Some(*ident))
+
+    // Exclude formal macro parameters and identifiers interpreted as type operands.
+    if !is_value_identifier(ident, &parent)
+        || matches!(parent.kind(), "macro_parameters" | "sizeof_expression" | "typeof_expression")
     {
         return false;
     }
@@ -549,18 +557,13 @@ fn is_bare_macro_use(ident: &Node, text: &str, version: (u16, u16)) -> bool {
         return false;
     }
 
+    // Restrict bare macro uses to valid expression contexts.
     let Some(scope) = std::iter::successors(Some(parent), Node::parent).find(|node| {
         matches!(node.kind(), "action" | "predicate" | "macro_definition" | "map_declaration")
     }) else {
         return false;
     };
-    let pos = ident.start_position();
-    if is_location_type(&scope, pos.row, pos.column).is_some()
-        || record_field_parent(*ident).is_some()
-    {
-        return false;
-    }
-
+    // A macro parameter named foo shadows a global macro named foo.
     find_expression_parameter(text, &scope, name).is_none()
 }
 
@@ -599,8 +602,10 @@ pub fn is_location_macro_body<'t>(
     None
 }
 pub fn is_macro_use(ident: &Node, text: &str) -> bool {
-    is_simple_callee_identifier(ident)
-        || is_bare_macro_use(ident, text, bpftrace_major_minor_version())
+    if is_callee_identifier(ident) {
+        return is_simple_callee_identifier(ident);
+    }
+    is_bare_macro_use(ident, text, bpftrace_major_minor_version())
 }
 
 pub fn is_location_macro_use<'t>(
