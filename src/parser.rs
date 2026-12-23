@@ -578,7 +578,7 @@ fn is_bare_macro_use(ident: &Node, text: &str, version: (u16, u16)) -> bool {
     true
 }
 
-pub fn is_define_use(ident: &Node, text: &str) -> bool {
+pub fn is_c_define_use(ident: &Node, text: &str) -> bool {
     if !can_be_bare_use(ident, text) {
         return false;
     }
@@ -644,6 +644,25 @@ pub fn is_location_macro_use<'t>(
     char_nr: usize,
 ) -> Option<Node<'t>> {
     identifier_at(main_node, line_nr, char_nr).filter(|ident| is_macro_use(ident, text))
+}
+
+pub fn is_location_c_define_use<'t>(
+    text: &str,
+    main_node: &'t Node,
+    line_nr: usize,
+    char_nr: usize,
+) -> Option<Node<'t>> {
+    identifier_at(main_node, line_nr, char_nr).filter(|ident| is_c_define_use(ident, text))
+}
+
+pub fn is_location_c_define_name<'s>(
+    node: &Node,
+    text: &'s str,
+    line_nr: usize,
+    char_nr: usize,
+) -> Option<c_parser::Define<'s>> {
+    let offset = text.split_inclusive('\n').take(line_nr).map(str::len).sum::<usize>() + char_nr;
+    find_source_file_c_defines(node, text).into_iter().find(|def| def.name_range.contains(&offset))
 }
 
 fn is_in_macro(node: &Node) -> bool {
@@ -1564,7 +1583,7 @@ pub fn find_source_file_macros<'t>(this_node: &Node<'t>, text: &str) -> Vec<Macr
     macros
 }
 
-pub fn find_source_file_defines<'s>(node: &Node, text: &'s str) -> Vec<c_parser::Define<'s>> {
+pub fn find_source_file_c_defines<'s>(node: &Node, text: &'s str) -> Vec<c_parser::Define<'s>> {
     let Some(source_file) = node_to_source_file(*node) else {
         return Vec::new();
     };
@@ -1579,7 +1598,7 @@ pub fn find_source_file_defines<'s>(node: &Node, text: &'s str) -> Vec<c_parser:
     };
 
     let offset = preamble.start_byte();
-    c_parser::find_defines(source)
+    c_parser::find_c_defines(source)
         .into_iter()
         .map(|mut def| {
             def.range = offset + def.range.start..offset + def.range.end;
@@ -1645,6 +1664,23 @@ pub fn find_source_file_calls<'t>(
 }
 
 pub fn find_source_file_macro_uses<'t>(node: &Node<'t>, text: &str, name: &str) -> Vec<Node<'t>> {
+    find_source_file_identifier_uses(node, text, name, is_macro_use)
+}
+
+pub fn find_source_file_c_define_uses<'t>(
+    node: &Node<'t>,
+    text: &str,
+    name: &str,
+) -> Vec<Node<'t>> {
+    find_source_file_identifier_uses(node, text, name, is_c_define_use)
+}
+
+fn find_source_file_identifier_uses<'t>(
+    node: &Node<'t>,
+    text: &str,
+    name: &str,
+    is_use: impl Fn(&Node, &str) -> bool,
+) -> Vec<Node<'t>> {
     let Some(source) = node_to_source_file(*node) else {
         return Vec::new();
     };
@@ -1654,7 +1690,7 @@ pub fn find_source_file_macro_uses<'t>(node: &Node<'t>, text: &str, name: &str) 
 
     let mut refs =
         find_name_in_query_matches(text, &source, query, name, None, |left, right| left == right);
-    refs.retain(|ident| is_macro_use(ident, text));
+    refs.retain(|ident| is_use(ident, text));
     refs.sort_by_key(Node::start_byte);
     refs
 }
@@ -2019,11 +2055,11 @@ begin {
         let ident = is_location_identifier(&tree.root_node(), 2, 17).unwrap();
 
         assert!(!is_bare_macro_use(&ident, text, (0, 26)));
-        assert!(is_define_use(&ident, text));
+        assert!(is_c_define_use(&ident, text));
     }
 
     #[test]
-    fn test_define_use_in_sizeof() {
+    fn test_c_define_use_in_sizeof() {
         let text = r#"
 begin {
   print(sizeof(MAX));
@@ -2033,12 +2069,12 @@ begin {
         let ident = identifier_at(&tree.root_node(), 2, 16).unwrap();
 
         assert_eq!(ident.utf8_text(text.as_bytes()).unwrap(), "MAX");
-        assert!(is_define_use(&ident, text));
+        assert!(is_c_define_use(&ident, text));
         assert!(!is_bare_macro_use(&ident, text, (0, 26)));
     }
 
     #[test]
-    fn test_define_use_in_offsetof_operand() {
+    fn test_c_define_use_in_offsetof_operand() {
         let text = r#"
 begin {
   print(offsetof(OBJ, x));
@@ -2048,12 +2084,12 @@ begin {
         let ident = identifier_at(&tree.root_node(), 2, 18).unwrap();
 
         assert_eq!(ident.utf8_text(text.as_bytes()).unwrap(), "OBJ");
-        assert!(is_define_use(&ident, text));
+        assert!(is_c_define_use(&ident, text));
         assert!(!is_bare_macro_use(&ident, text, (0, 26)));
     }
 
     #[test]
-    fn test_define_use_excludes_offsetof_member() {
+    fn test_c_define_use_excludes_offsetof_member() {
         let text = r#"
 begin {
   print(offsetof(struct Foo, MAX));
@@ -2063,7 +2099,7 @@ begin {
         let ident = identifier_at(&tree.root_node(), 2, 30).unwrap();
 
         assert_eq!(ident.utf8_text(text.as_bytes()).unwrap(), "MAX");
-        assert!(!is_define_use(&ident, text));
+        assert!(!is_c_define_use(&ident, text));
     }
 
     #[test]
@@ -2558,7 +2594,7 @@ tracepoint:syscalls:sys_exit_wait4
     }
 
     #[test]
-    fn test_find_source_file_define() {
+    fn test_find_source_file_c_define() {
         let text = r#"
 #if 1
 #define VALUE 42
@@ -2569,7 +2605,7 @@ begin {
 }
 "#;
         let tree = setup_syntax_tree(text);
-        let definitions = find_source_file_defines(&tree.root_node(), text);
+        let definitions = find_source_file_c_defines(&tree.root_node(), text);
 
         assert_eq!(definitions.len(), 1);
         let def = &definitions[0];

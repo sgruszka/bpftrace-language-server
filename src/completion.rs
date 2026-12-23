@@ -23,7 +23,10 @@ use crate::probes::{
     Probes, available_traces, is_rawtracepoint_probe, is_tracepoint_probe, is_uprobe, is_usdt,
     probe_sim_btf, probe_use_btf,
 };
-use crate::{DOCUMENTS_STATE, from_utf16_position, get_document_state, unpack_text_document_info};
+use crate::{
+    DOCUMENTS_STATE, TextDocument, from_utf16_position, get_document_state,
+    unpack_text_document_info,
+};
 use crate::{log_dbg, log_err, log_vdbg};
 
 #[allow(unused)]
@@ -337,24 +340,36 @@ fn add_source_file_macros(src: &SourceNode, items: &mut JsonValue) {
     }
 }
 
-fn add_macros(src: &SourceNode, items: &mut JsonValue) {
+fn add_macros(
+    src: &SourceNode,
+    imports: &HashMap<String, Arc<TextDocument>>,
+    items: &mut JsonValue,
+) {
     add_source_file_macros(src, items);
 
-    let imports = imports::collect_imported_documents(src.uri);
-    for src in imports::imported_sources(&imports) {
+    for src in imports::imported_sources(imports) {
         add_source_file_macros(&src, items);
     }
 }
 
-fn add_source_file_defines(node: &Node, text: &str, items: &mut JsonValue) {
-    for def in parser::find_source_file_defines(node, text) {
-        let Some(directive) = text.get(def.range) else {
+fn add_c_defines(
+    src: &SourceNode,
+    imports: HashMap<String, Arc<TextDocument>>,
+    items: &mut JsonValue,
+) {
+    let Some(doc) = DOCUMENTS_STATE.get(src.uri) else {
+        return;
+    };
+    let graphs = imports::collect_import_graphs(src.uri, &doc, Some(imports));
+    for def in imports::find_c_defines(src, &graphs) {
+        let Some((detail, documentation)) = docs::get_details_and_docs_for_c_define(&def) else {
             continue;
         };
         let item = object! {
-            "label": def.name,
+            "label": def.define.name,
             "kind": CompletionItemKind::Constant,
-            "documentation": directive,
+            "detail": detail,
+            "documentation": documentation,
         };
         let _ = items.push(item);
     }
@@ -507,8 +522,9 @@ fn add_completion_items_for_block(
         let version = bpftrace_major_minor_version();
         bpftrace_stdlib_helpers(items, version);
         add_block_keywords(items, version);
-        add_macros(src, items);
-        add_source_file_defines(node, text, items);
+        let imports = imports::collect_imported_documents(src.uri);
+        add_macros(src, &imports, items);
+        add_c_defines(src, imports, items);
 
         if let Some(macro_def) = macro_def.as_ref()
             && parser::is_location_simple_call(text, node, line_nr, char_nr).is_none()
@@ -1061,9 +1077,10 @@ fn encode_completion_for_line(
     encode_completion_for_new_line(line_str, &compl)
 }
 
-fn encode_completion_for_map_declaration(node: &Node, text: &str) -> JsonValue {
+fn encode_completion_for_map_declaration(src: &SourceNode) -> JsonValue {
     let mut items = JsonValue::new_array();
-    add_source_file_defines(node, text, &mut items);
+    let imports = imports::collect_imported_documents(src.uri);
+    add_c_defines(src, imports, &mut items);
 
     object! { "result": { "isIncomplete": true, "items": items } }
 }
@@ -1194,10 +1211,11 @@ pub fn encode_completion(content: JsonValue) -> JsonValue {
     }
 
     if loc == SyntaxLocation::MapDeclaration
-        && let Some(_ident) = parser::is_location_identifier(&node, line_nr, char_nr)
+        && parser::is_location_c_define_use(text, &node, line_nr, char_nr).is_some()
     {
         log_dbg!(COMPL, "Completion for map declaration");
-        return encode_completion_for_map_declaration(&node, text);
+        let src = SourceNode { uri: &uri, text, node };
+        return encode_completion_for_map_declaration(&src);
     }
 
     if loc == SyntaxLocation::ConfigBlock {
@@ -1590,7 +1608,7 @@ begin {}
     }
 
     #[test]
-    fn test_define_completion() {
+    fn test_c_define_completion() {
         let text = r#"
 #define MAX 64
 
@@ -1605,7 +1623,7 @@ begin {
     }
 
     #[test]
-    fn test_define_completion_in_map_declaration() {
+    fn test_c_define_completion_in_map_declaration() {
         let text = r#"
 #define MAX 64
 let @m = hash(MA);
@@ -1939,7 +1957,7 @@ begin {}
     }
 
     #[test]
-    fn test_enum_completion_between_define_and_config() {
+    fn test_enum_completion_between_c_define_and_config() {
         let text = r#"
 #define MY_MACRO 1
 e

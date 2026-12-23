@@ -9,7 +9,7 @@ use crate::{log_err, log_mod};
 
 struct CParser {
     parser: Mutex<Parser>,
-    find_defines: Query,
+    find_c_defines: Query,
 }
 
 static C_PARSER: LazyLock<Option<CParser>> = LazyLock::new(|| {
@@ -19,7 +19,7 @@ static C_PARSER: LazyLock<Option<CParser>> = LazyLock::new(|| {
         log_err!("Failed to load the C grammar: {error}");
         return None;
     }
-    let find_defines = match Query::new(&language, "(preproc_def) @definition") {
+    let find_c_defines = match Query::new(&language, "(preproc_def) @definition") {
         Ok(query) => query,
         Err(error) => {
             log_err!("Failed to query C macro definitions: {error}");
@@ -27,7 +27,7 @@ static C_PARSER: LazyLock<Option<CParser>> = LazyLock::new(|| {
         }
     };
 
-    Some(CParser { parser: Mutex::new(parser), find_defines })
+    Some(CParser { parser: Mutex::new(parser), find_c_defines })
 });
 
 pub struct Define<'s> {
@@ -36,7 +36,7 @@ pub struct Define<'s> {
     pub name_range: Range<usize>,
 }
 
-pub fn find_defines(source: &str) -> Vec<Define<'_>> {
+pub fn find_c_defines(source: &str) -> Vec<Define<'_>> {
     let Some(c) = C_PARSER.as_ref() else {
         return Vec::new();
     };
@@ -50,7 +50,7 @@ pub fn find_defines(source: &str) -> Vec<Define<'_>> {
     };
 
     let mut cursor = QueryCursor::new();
-    let mut matches = cursor.matches(&c.find_defines, tree.root_node(), c_source.as_bytes());
+    let mut matches = cursor.matches(&c.find_c_defines, tree.root_node(), c_source.as_bytes());
     let mut definitions = Vec::new();
     while let Some(matched) = matches.next() {
         let definition = matched.captures()[0].node;

@@ -429,8 +429,15 @@ fn encode_definition(content: JsonValue) -> JsonValue {
 
     let char_nr = from_utf16_position(&text_doc.text, line_nr, char_nr);
 
-    let (text, _loc, main_node, _line_str) =
+    let (text, loc, main_node, _line_str) =
         get_document_state!(text_doc, line_nr, char_nr, encode_no_definition(), DEFIN);
+
+    if matches!(loc, parser::SyntaxLocation::SourceFile | parser::SyntaxLocation::CDefinition)
+        && let Some(define) = parser::is_location_c_define_name(&main_node, text, line_nr, char_nr)
+    {
+        let src = imports::SourceNode { uri: &uri, text, node: main_node };
+        return encode_definition_for_range(&imports::SourceRange::from_bytes(src, &define.range));
+    }
 
     let mut def_node = None;
 
@@ -438,16 +445,27 @@ fn encode_definition(content: JsonValue) -> JsonValue {
         parser::is_location_macro_expression_parameter(text, &main_node, line_nr, char_nr)
     {
         def_node = Some(param);
-    } else if let Some(macro_node) =
-        parser::is_location_macro_use(text, &main_node, line_nr, char_nr)
+    } else if let Some(ident) = parser::is_location_macro_use(text, &main_node, line_nr, char_nr)
+        .or_else(|| parser::is_location_c_define_use(text, &main_node, line_nr, char_nr))
     {
-        let macro_name = macro_node.utf8_text(text.as_bytes()).unwrap_or_default();
-        log_dbg!(DEFIN, "Definition for macro use: {}", macro_name);
+        let name = ident.utf8_text(text.as_bytes()).unwrap_or_default();
+        log_dbg!(DEFIN, "Definition for identifier: {}", name);
 
-        let src = imports::SourceNode { uri: &uri, text, node: macro_node };
+        let src = imports::SourceNode { uri: &uri, text, node: ident };
         let imports = imports::collect_imported_documents(&uri);
-        if let Some(def) = imports::find_macro_definition(&src, &imports) {
+        if parser::is_macro_use(&ident, text)
+            && let Some(def) = imports::find_macro_definition(&src, &imports)
+        {
             return encode_definition_for_node(&def);
+        }
+        if parser::is_c_define_use(&ident, text) {
+            let graphs = imports::collect_import_graphs(&uri, &text_doc, Some(imports));
+            if let Some(def) = imports::find_c_define_definition(&src, &graphs) {
+                return encode_definition_for_range(&imports::SourceRange::from_bytes(
+                    def.src,
+                    &def.define.range,
+                ));
+            }
         }
     }
 
@@ -519,15 +537,29 @@ fn encode_references(content: JsonValue) -> JsonValue {
 
     let char_nr = from_utf16_position(&text_doc.text, line_nr, char_nr);
 
-    let (text, _loc, main_node, _line_str) =
+    let (text, loc, main_node, _line_str) =
         get_document_state!(text_doc, line_nr, char_nr, encode_no_references(), REFER);
 
     let src = imports::SourceNode { uri: &uri, text, node: main_node };
+    if matches!(loc, parser::SyntaxLocation::SourceFile | parser::SyntaxLocation::CDefinition)
+        && let Some(define) = parser::is_location_c_define_name(&main_node, text, line_nr, char_nr)
+    {
+        let graphs = imports::collect_import_graphs(&uri, &text_doc, None);
+        let refs = imports::find_c_define_references(
+            &src,
+            define.name,
+            Some(&define.name_range),
+            &graphs,
+            incl_decl,
+        );
+        return encode_references_for_ranges(refs);
+    }
+
     let map_var = parser::is_location_map_variable(text, &main_node, line_nr, char_nr);
     if let Some(var) = map_var
         && main_node.kind() != "macro_definition"
     {
-        let graphs = imports::collect_import_graphs(&uri, &text_doc);
+        let graphs = imports::collect_import_graphs(&uri, &text_doc, None);
         let src = imports::SourceNode { node: var, ..src };
         let refs = imports::find_global_map_references(&src, &graphs, incl_decl);
         return encode_references_for_nodes(refs);
@@ -557,12 +589,25 @@ fn encode_references(content: JsonValue) -> JsonValue {
     }
     .or_else(|| parser::is_location_macro_use(text, &main_node, line_nr, char_nr));
 
-    if let Some(node) = macro_node {
-        let macro_name = node.utf8_text(text.as_bytes()).unwrap_or_default();
-        log_dbg!(REFER, "References for macro: {}", macro_name);
-        let graphs = imports::collect_import_graphs(&uri, &text_doc);
+    if let Some(node) =
+        macro_node.or_else(|| parser::is_location_c_define_use(text, &main_node, line_nr, char_nr))
+    {
+        let name = node.utf8_text(text.as_bytes()).unwrap_or_default();
+        log_dbg!(REFER, "References for identifier: {}", name);
+        let graphs = imports::collect_import_graphs(&uri, &text_doc, None);
         let src = imports::SourceNode { node, ..src };
-        let refs = imports::find_macro_references(&src, &graphs, incl_decl);
+        let refs = if macro_node.is_some() {
+            imports::find_macro_references(&src, &graphs, incl_decl)
+        } else {
+            Vec::new()
+        };
+        if parser::is_c_define_use(&node, text) {
+            let define_refs =
+                imports::find_c_define_references(&src, name, None, &graphs, incl_decl);
+            return encode_references_for_ranges(
+                refs.into_iter().map(imports::SourceRange::from).chain(define_refs),
+            );
+        }
         return encode_references_for_nodes(refs);
     }
 
@@ -1374,7 +1419,7 @@ mod tests {
 "#;
         let tree = parser::parse(text).unwrap();
         let src = imports::SourceNode { uri: "file:///test.bt", text, node: tree.root_node() };
-        let defs = parser::find_source_file_defines(&src.node, text);
+        let defs = parser::find_source_file_c_defines(&src.node, text);
         let range = imports::SourceRange::from_bytes(src, &defs[0].range);
         let loc = encode_source_location(&range);
 

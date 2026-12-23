@@ -1,4 +1,5 @@
 use json::{JsonValue, object};
+use std::sync::Arc;
 use tree_sitter::Node;
 
 use crate::args;
@@ -14,7 +15,10 @@ use crate::probes::{
     Probes, expand_probes, is_rawtracepoint_probe, is_tracepoint_probe, is_uprobe, kprobe_to_kfunc,
     probe_sim_btf, probe_use_btf, provider_doc_name,
 };
-use crate::{DOCUMENTS_STATE, from_utf16_position, get_document_state, unpack_text_document_info};
+use crate::{
+    DOCUMENTS_STATE, TextDocument, from_utf16_position, get_document_state,
+    unpack_text_document_info,
+};
 use crate::{log_dbg, log_vdbg};
 
 fn hover_from_completion_items(items: &JsonValue, item_name: &str) -> Option<JsonValue> {
@@ -61,15 +65,33 @@ fn encode_hover_for_macro(src: &SourceNode) -> JsonValue {
     }
 }
 
-fn encode_hover_for_identifier(src: &SourceNode) -> JsonValue {
+fn encode_hover_for_c_define(def: &imports::SourceDefine) -> JsonValue {
+    let Some((detail, documentation)) = docs::get_details_and_docs_for_c_define(def) else {
+        return object! { "result": JsonValue::Null };
+    };
+    object! {
+        "result": {
+            "contents": format!("{detail}\n{documentation}"),
+        },
+    }
+}
+
+fn encode_hover_for_identifier(src: &SourceNode, text_doc: &Arc<TextDocument>) -> JsonValue {
     let node = &src.node;
     let text = src.text;
     let empty_data = object! { "result": JsonValue::Null };
-    // TODO: identifier can also be a #define name.
-    if parser::is_macro_use(node, text) {
+    let macro_use = parser::is_macro_use(node, text);
+    let define_use = parser::is_c_define_use(node, text);
+    if macro_use || define_use {
         let imports = imports::collect_imported_documents(src.uri);
-        if let Some(def) = imports::find_macro_definition(src, &imports) {
+        if macro_use && let Some(def) = imports::find_macro_definition(src, &imports) {
             return encode_hover_for_macro(&def);
+        }
+        if define_use {
+            let graphs = imports::collect_import_graphs(src.uri, text_doc, Some(imports));
+            if let Some(def) = imports::find_c_define_definition(src, &graphs) {
+                return encode_hover_for_c_define(&def);
+            }
         }
     }
 
@@ -298,7 +320,12 @@ fn encode_hover_for_probe_list(
     data
 }
 
-fn encode_hover_for_action_block(src: &SourceNode, line_nr: usize, char_nr: usize) -> JsonValue {
+fn encode_hover_for_action_block(
+    src: &SourceNode,
+    text_doc: &Arc<TextDocument>,
+    line_nr: usize,
+    char_nr: usize,
+) -> JsonValue {
     let node = &src.node;
     let text = src.text;
     let mut data = object! { "result": JsonValue::Null };
@@ -315,7 +342,7 @@ fn encode_hover_for_action_block(src: &SourceNode, line_nr: usize, char_nr: usiz
     } else if let Some(var_node) = parser::is_location_scratch_variable(node, line_nr, char_nr) {
         data = encode_hover_for_variable(src, &var_node, VariableKind::Scratch);
     } else if let Some(func) = parser::is_location_simple_call(text, node, line_nr, char_nr) {
-        data = encode_hover_for_identifier(&SourceNode { node: func, ..*src });
+        data = encode_hover_for_identifier(&SourceNode { node: func, ..*src }, text_doc);
     } else if let Some(args) = parser::is_location_args_keyword(node, line_nr, char_nr)
         .and_then(|node| node.utf8_text(text.as_bytes()).ok())
     {
@@ -334,7 +361,7 @@ fn encode_hover_for_action_block(src: &SourceNode, line_nr: usize, char_nr: usiz
     } else if let Some(expr) = parser::is_location_offsetof_expression(node, line_nr, char_nr) {
         data = encode_hover_for_syntax(&expr, text);
     } else if let Some(ident) = parser::is_location_identifier(node, line_nr, char_nr) {
-        data = encode_hover_for_identifier(&SourceNode { node: ident, ..*src });
+        data = encode_hover_for_identifier(&SourceNode { node: ident, ..*src }, text_doc);
     }
 
     data
@@ -342,6 +369,7 @@ fn encode_hover_for_action_block(src: &SourceNode, line_nr: usize, char_nr: usiz
 
 fn encode_hover_for_macro_definition(
     src: &SourceNode,
+    text_doc: &Arc<TextDocument>,
     line_nr: usize,
     char_nr: usize,
 ) -> JsonValue {
@@ -373,12 +401,11 @@ fn encode_hover_for_macro_definition(
     } else if let Some(var_node) = parser::is_location_scratch_variable(node, line_nr, char_nr) {
         data = encode_hover_for_variable(src, &var_node, VariableKind::Scratch);
     } else if let Some(func) = parser::is_location_simple_call(text, node, line_nr, char_nr) {
-        data = encode_hover_for_identifier(&SourceNode { node: func, ..*src });
+        data = encode_hover_for_identifier(&SourceNode { node: func, ..*src }, text_doc);
     } else if let Some(expr) = parser::is_location_offsetof_expression(node, line_nr, char_nr) {
         data = encode_hover_for_syntax(&expr, text);
     } else if let Some(ident) = parser::is_location_identifier(node, line_nr, char_nr) {
-        // TODO: identifier can also be a #define name.
-        data = encode_hover_for_identifier(&SourceNode { node: ident, ..*src });
+        data = encode_hover_for_identifier(&SourceNode { node: ident, ..*src }, text_doc);
     }
     data
 }
@@ -418,12 +445,31 @@ pub fn encode_hover(content: JsonValue) -> JsonValue {
     let (text, loc, node, _line_str) = get_document_state!(text_doc, line_nr, char_nr, data, HOVER);
     let src = SourceNode { uri: &uri, text, node };
 
+    if matches!(loc, SyntaxLocation::SourceFile | SyntaxLocation::CDefinition)
+        && let Some(define) = parser::is_location_c_define_name(&node, text, line_nr, char_nr)
+    {
+        return encode_hover_for_c_define(&imports::SourceDefine { src, define });
+    }
+
+    // Bare C macros can also appear in type operands and map constructors.
+    if let Some(ident) = parser::is_location_c_define_use(text, &node, line_nr, char_nr)
+        && (loc == SyntaxLocation::MapDeclaration
+            || parser::is_location_type(&node, line_nr, char_nr).is_some()
+            || parser::is_location_offsetof_expression(&node, line_nr, char_nr).is_some())
+    {
+        let src = SourceNode { node: ident, ..src };
+        let graphs = imports::collect_import_graphs(&uri, &text_doc, None);
+        if let Some(def) = imports::find_c_define_definition(&src, &graphs) {
+            return encode_hover_for_c_define(&def);
+        }
+    }
+
     if loc == SyntaxLocation::ProbesList {
         data = encode_hover_for_probe_list(&node, text, line_nr, char_nr)
     } else if loc == SyntaxLocation::Action || loc == SyntaxLocation::Predicate {
-        data = encode_hover_for_action_block(&src, line_nr, char_nr)
+        data = encode_hover_for_action_block(&src, &text_doc, line_nr, char_nr)
     } else if loc == SyntaxLocation::MacroDefinition {
-        data = encode_hover_for_macro_definition(&src, line_nr, char_nr);
+        data = encode_hover_for_macro_definition(&src, &text_doc, line_nr, char_nr);
     } else if loc == SyntaxLocation::MapDeclaration
         && let Some(var_node) = parser::is_location_map_variable(text, &node, line_nr, char_nr)
     {

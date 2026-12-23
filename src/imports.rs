@@ -10,7 +10,8 @@ use std::{
 };
 
 use crate::{
-    DOCUMENTS_STATE, DocumentsData, DocumentsState, TextDocument, byte_to_position, parser,
+    DOCUMENTS_STATE, DocumentsData, DocumentsState, TextDocument, byte_to_position, c_parser,
+    parser,
 };
 
 #[derive(Clone, Copy)]
@@ -48,6 +49,11 @@ impl<'t> SourceRange<'t> {
             end: byte_to_position(src.text, range.end),
         }
     }
+}
+
+pub struct SourceDefine<'t> {
+    pub src: SourceNode<'t>,
+    pub define: c_parser::Define<'t>,
 }
 
 fn hex_digit(byte: u8) -> Option<u8> {
@@ -314,10 +320,14 @@ fn canonical_uri(uri: &str) -> String {
         .unwrap_or_else(|| uri.to_owned())
 }
 
-pub fn collect_import_graphs(uri: &str, doc: &Arc<TextDocument>) -> Vec<ImportGraph> {
+pub fn collect_import_graphs(
+    uri: &str,
+    doc: &Arc<TextDocument>,
+    forward_imports: Option<HashMap<String, Arc<TextDocument>>>,
+) -> Vec<ImportGraph> {
     let key = canonical_uri(uri);
     // Rebuild reverse imports from open scripts so edits and closed documents
-    // are reflected in each reference request.
+    // are reflected in each symbol lookup.
     let mut roots: Vec<_> = DOCUMENTS_STATE
         .0
         .read()
@@ -354,7 +364,7 @@ pub fn collect_import_graphs(uri: &str, doc: &Arc<TextDocument>) -> Vec<ImportGr
         return vec![ImportGraph {
             root_uri: uri.to_owned(),
             root: doc.clone(),
-            imports: collect_imported_documents(uri),
+            imports: forward_imports.unwrap_or_else(|| collect_imported_documents(uri)),
         }];
     }
 
@@ -409,6 +419,112 @@ fn collect_macro_definitions<'t>(
         }),
     };
     Some((entry, srcs))
+}
+
+fn find_c_defines_in_sources<'t>(
+    sources: &[SourceNode<'t>],
+    name: Option<&str>,
+) -> Vec<SourceDefine<'t>> {
+    let mut defs: Vec<SourceDefine<'t>> = Vec::new();
+    for &src in sources {
+        for define in parser::find_source_file_c_defines(&src.node, src.text) {
+            if name.is_some_and(|name| name != define.name) {
+                continue;
+            }
+            let def = SourceDefine { src, define };
+            // Later C macro definitions override earlier ones.
+            if let Some(old) = defs.iter_mut().find(|old| old.define.name == def.define.name) {
+                *old = def;
+            } else {
+                defs.push(def);
+            }
+        }
+    }
+    defs
+}
+
+pub fn find_c_defines<'t>(
+    src: &SourceNode<'t>,
+    graphs: &'t [ImportGraph],
+) -> Vec<SourceDefine<'t>> {
+    let mut defs: Vec<SourceDefine<'t>> = Vec::new();
+    for graph in graphs {
+        for def in find_c_defines_in_sources(&graph.sources(src), None) {
+            if !parser::is_bare_builtin(def.define.name)
+                && !defs.iter().any(|old| old.define.name == def.define.name)
+            {
+                defs.push(def);
+            }
+        }
+    }
+    defs
+}
+
+fn macro_shadows_c_define(src: &SourceNode, entry: Option<&parser::MacroEntry>) -> bool {
+    parser::is_macro_use(&src.node, src.text)
+        && entry.is_some_and(|entry| parser::find_macro_use_definition(entry, &src.node).is_some())
+}
+
+pub fn find_c_define_definition<'t>(
+    src: &SourceNode<'t>,
+    graphs: &'t [ImportGraph],
+) -> Option<SourceDefine<'t>> {
+    let name = src.node.utf8_text(src.text.as_bytes()).ok()?;
+    for graph in graphs {
+        let sources = graph.sources(src);
+        let Some(def) = find_c_defines_in_sources(&sources, Some(name)).into_iter().next() else {
+            continue;
+        };
+        let macros = collect_macro_definitions(sources.iter().copied(), name);
+        if !macro_shadows_c_define(src, macros.as_ref().map(|(entry, _)| entry)) {
+            return Some(def);
+        }
+    }
+    None
+}
+
+pub fn find_c_define_references<'t>(
+    src: &SourceNode<'t>,
+    name: &str,
+    decl: Option<&Range<usize>>,
+    graphs: &'t [ImportGraph],
+    incl_decl: bool,
+) -> Vec<SourceRange<'t>> {
+    let mut decls = Vec::new();
+    let mut refs = Vec::new();
+    if incl_decl && let Some(range) = decl {
+        decls.push(SourceRange::from_bytes(*src, range));
+    }
+
+    for graph in graphs {
+        let sources = graph.sources(src);
+        let Some(def) = find_c_defines_in_sources(&sources, Some(name)).into_iter().next() else {
+            continue;
+        };
+        if decl.is_some_and(|range| def.src.uri != src.uri || def.define.name_range != *range) {
+            continue;
+        }
+
+        let macros = collect_macro_definitions(sources.iter().copied(), name);
+        let entry = macros.as_ref().map(|(entry, _)| entry);
+        if decl.is_none() && macro_shadows_c_define(src, entry) {
+            continue;
+        }
+
+        if incl_decl && decl.is_none() {
+            decls.push(SourceRange::from_bytes(def.src, &def.define.name_range));
+        }
+        for source in sources {
+            for node in parser::find_source_file_c_define_uses(&source.node, source.text, name) {
+                let src = SourceNode { node, ..source };
+                if !macro_shadows_c_define(&src, entry) {
+                    refs.push(SourceRange::from(src));
+                }
+            }
+        }
+    }
+    decls.extend(refs);
+    decls
 }
 
 pub fn find_macro_definition<'t>(
@@ -1556,6 +1672,219 @@ begin {
         assert_eq!(refs.len(), 1);
         assert_eq!(refs[0]["uri"], maps);
         DOCUMENTS_STATE.close(&maps);
+        DOCUMENTS_STATE.close(&root);
+    }
+
+    #[test]
+    fn test_imported_c_define_completion() {
+        let dir = TestDir::new();
+        let text = r#"
+import "constants.bt";
+begin {
+  print(LI);
+}
+"#;
+        let root = dir.add_file("main.bt", text);
+        dir.add_file(
+            "constants.bt",
+            r#"
+#define LIMIT 64
+"#,
+        );
+        DOCUMENTS_STATE.set(root.clone(), text.to_string(), 1);
+
+        let result = crate::completion::encode_completion(json::object! {
+            "params": {
+                "textDocument": { "uri": root.clone() },
+                "position": { "line": 3, "character": 10 },
+            }
+        });
+        let item =
+            result["result"]["items"].members().find(|item| item["label"] == "LIMIT").unwrap();
+        let docs = item["documentation"].as_str().unwrap();
+        assert!(docs.contains("Definition at constants.bt:2"));
+        assert!(docs.contains("#define LIMIT 64"));
+        DOCUMENTS_STATE.close(&root);
+    }
+
+    #[test]
+    fn test_hover_imported_c_define() {
+        let dir = TestDir::new();
+        let text = r#"
+import "constants.bt";
+begin {
+  print(LIMIT);
+}
+"#;
+        let root = dir.add_file("main.bt", text);
+        dir.add_file(
+            "constants.bt",
+            r#"
+#define LIMIT 64
+"#,
+        );
+        DOCUMENTS_STATE.set(root.clone(), text.to_string(), 1);
+
+        let result = crate::hover::encode_hover(json::object! {
+            "params": {
+                "textDocument": { "uri": root.clone() },
+                "position": { "line": 3, "character": 9 },
+            }
+        });
+        let hover = result["result"]["contents"].as_str().unwrap();
+        assert!(hover.contains("Definition at constants.bt:2"));
+        assert!(hover.contains("#define LIMIT 64"));
+        DOCUMENTS_STATE.close(&root);
+    }
+
+    #[test]
+    fn test_goto_nested_imported_c_define() {
+        let dir = TestDir::new();
+        let text = r#"
+import "helpers.bt";
+begin {
+  print(VALUE);
+}
+"#;
+        let root = dir.add_file("main.bt", text);
+        dir.add_file(
+            "helpers.bt",
+            r#"
+import "constants.bt";
+"#,
+        );
+        let constants = dir.add_file(
+            "constants.bt",
+            r#"
+#define VALUE "é"
+"#,
+        );
+        DOCUMENTS_STATE.set(root.clone(), text.to_string(), 1);
+
+        let result = crate::encode_definition(json::object! {
+            "params": {
+                "textDocument": { "uri": root.clone() },
+                "position": { "line": 3, "character": 9 },
+            }
+        });
+        assert_eq!(result["result"]["uri"], constants);
+        assert_eq!(result["result"]["range"]["start"]["line"], 1);
+        assert_eq!(result["result"]["range"]["end"]["character"], 17);
+        DOCUMENTS_STATE.close(&root);
+    }
+
+    #[test]
+    fn test_references_imported_c_define() {
+        let dir = TestDir::new();
+        let text = r#"
+import "constants.bt";
+begin {
+  print(LIMIT);
+}
+"#;
+        let root = dir.add_file("main.bt", text);
+        let constants = dir.add_file(
+            "constants.bt",
+            r#"
+#define LIMIT 64
+begin {
+  /* é */ print(LIMIT);
+}
+"#,
+        );
+        DOCUMENTS_STATE.set(root.clone(), text.to_string(), 1);
+
+        let refs = references(&root, 3, 9, true);
+        assert_eq!(refs.len(), 3);
+        assert_eq!(refs[0]["uri"], constants);
+        assert_eq!(refs[0]["range"]["start"]["line"], 1);
+        assert_eq!(refs[0]["range"]["start"]["character"], 8);
+        assert_eq!(refs[0]["range"]["end"]["character"], 13);
+        assert_eq!(refs[1]["uri"], root);
+        assert_eq!(refs[2]["uri"], constants);
+        assert_eq!(refs[2]["range"]["start"]["character"], 16);
+        DOCUMENTS_STATE.close(&root);
+    }
+
+    #[test]
+    fn test_references_from_imported_c_define_declaration() {
+        let dir = TestDir::new();
+        let text = r#"
+#define LIMIT 64
+"#;
+        let constants = dir.add_file("constants.bt", text);
+        let root_text = r#"
+import "constants.bt";
+begin {
+  print(LIMIT);
+}
+"#;
+        let root = dir.add_file("main.bt", root_text);
+        DOCUMENTS_STATE.set(constants.clone(), text.to_string(), 1);
+        DOCUMENTS_STATE.set(root.clone(), root_text.to_string(), 1);
+
+        let refs = references(&constants, 1, 9, false);
+        assert_eq!(refs.len(), 1);
+        assert_eq!(refs[0]["uri"], root);
+        assert_eq!(refs[0]["range"]["start"]["line"], 3);
+        DOCUMENTS_STATE.close(&constants);
+        DOCUMENTS_STATE.close(&root);
+    }
+
+    #[test]
+    fn test_imported_c_define_completion_in_map_declaration() {
+        let dir = TestDir::new();
+        let text = r#"
+import "constants.bt";
+let @hits = hash(LI);
+"#;
+        let root = dir.add_file("main.bt", text);
+        dir.add_file(
+            "constants.bt",
+            r#"
+#define LIMIT 64
+"#,
+        );
+        DOCUMENTS_STATE.set(root.clone(), text.to_string(), 1);
+
+        let result = crate::completion::encode_completion(json::object! {
+            "params": {
+                "textDocument": { "uri": root.clone() },
+                "position": { "line": 2, "character": 19 },
+            }
+        });
+        let item =
+            result["result"]["items"].members().find(|item| item["label"] == "LIMIT").unwrap();
+        assert!(item["documentation"].as_str().unwrap().contains("#define LIMIT 64"));
+        DOCUMENTS_STATE.close(&root);
+    }
+
+    #[test]
+    fn test_hover_imported_c_define_in_sizeof() {
+        let dir = TestDir::new();
+        let text = r#"
+import "constants.bt";
+begin {
+  print(sizeof(LIMIT));
+}
+"#;
+        let root = dir.add_file("main.bt", text);
+        dir.add_file(
+            "constants.bt",
+            r#"
+#define LIMIT 64
+"#,
+        );
+        DOCUMENTS_STATE.set(root.clone(), text.to_string(), 1);
+
+        let result = crate::hover::encode_hover(json::object! {
+            "params": {
+                "textDocument": { "uri": root.clone() },
+                "position": { "line": 3, "character": 16 },
+            }
+        });
+        let hover = result["result"]["contents"].as_str().unwrap();
+        assert!(hover.contains("#define LIMIT 64"));
         DOCUMENTS_STATE.close(&root);
     }
 }

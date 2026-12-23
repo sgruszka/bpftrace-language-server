@@ -6,6 +6,7 @@ use crate::btf_rd::{Btf, BtfComposite, BtfResolvedType};
 use crate::btf_rd::{
     btf_item_to_str, btf_iterate_function_args, btf_resolve_container_members, btf_resolve_variable,
 };
+use crate::imports::SourceDefine;
 use crate::log_mod::{self, DOCUM};
 use crate::parser;
 use crate::probes::Probes;
@@ -14,6 +15,17 @@ use crate::{log_dbg, log_err};
 pub fn source_file_name(uri: &str) -> &str {
     let path = uri.strip_prefix("file://").unwrap_or(uri);
     Path::new(path).file_name().and_then(|name| name.to_str()).unwrap_or(path)
+}
+
+pub fn get_details_and_docs_for_c_define(def: &SourceDefine) -> Option<(String, String)> {
+    let directive = def.src.text.get(def.define.range.clone())?;
+    let name = def.define.name;
+    let file_name = source_file_name(def.src.uri);
+    let line = crate::byte_to_position(def.src.text, def.define.range.start).row + 1;
+    Some((
+        format!("{name} - C macro"),
+        format!("Definition at {file_name}:{line}\n```c\n{directive}\n```"),
+    ))
 }
 
 pub fn get_details_and_docs_for_variable(
