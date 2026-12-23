@@ -3,18 +3,51 @@ use std::{
     ffi::OsString,
     fmt::Write,
     fs,
+    ops::Range,
     os::unix::ffi::{OsStrExt, OsStringExt},
     path::{Component, Path, PathBuf},
     sync::Arc,
 };
 
-use crate::{DOCUMENTS_STATE, DocumentsData, DocumentsState, TextDocument, parser};
+use crate::{
+    DOCUMENTS_STATE, DocumentsData, DocumentsState, TextDocument, byte_to_position, parser,
+};
 
 #[derive(Clone, Copy)]
 pub struct SourceNode<'t> {
     pub uri: &'t str,
     pub text: &'t str,
     pub node: tree_sitter::Node<'t>,
+}
+
+// Source positions use Tree-sitter byte columns.
+pub struct SourceRange<'t> {
+    pub uri: &'t str,
+    pub text: &'t str,
+    pub start: tree_sitter::Point,
+    pub end: tree_sitter::Point,
+}
+
+impl<'t> From<SourceNode<'t>> for SourceRange<'t> {
+    fn from(src: SourceNode<'t>) -> Self {
+        Self {
+            uri: src.uri,
+            text: src.text,
+            start: src.node.start_position(),
+            end: src.node.end_position(),
+        }
+    }
+}
+
+impl<'t> SourceRange<'t> {
+    pub fn from_bytes(src: SourceNode<'t>, range: &Range<usize>) -> Self {
+        Self {
+            uri: src.uri,
+            text: src.text,
+            start: byte_to_position(src.text, range.start),
+            end: byte_to_position(src.text, range.end),
+        }
+    }
 }
 
 fn hex_digit(byte: u8) -> Option<u8> {

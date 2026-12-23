@@ -30,7 +30,13 @@ static C_PARSER: LazyLock<Option<CParser>> = LazyLock::new(|| {
     Some(CParser { parser: Mutex::new(parser), find_defines })
 });
 
-pub fn find_defines(source: &str) -> Vec<(&str, Range<usize>)> {
+pub struct Define<'s> {
+    pub name: &'s str,
+    pub range: Range<usize>,
+    pub name_range: Range<usize>,
+}
+
+pub fn find_defines(source: &str) -> Vec<Define<'_>> {
     let Some(c) = C_PARSER.as_ref() else {
         return Vec::new();
     };
@@ -48,13 +54,17 @@ pub fn find_defines(source: &str) -> Vec<(&str, Range<usize>)> {
     let mut definitions = Vec::new();
     while let Some(matched) = matches.next() {
         let definition = matched.captures()[0].node;
-        if let Some(name) = definition.child_by_field_name("name")
-            && let Some(name) = source.get(name.byte_range())
+        if let Some(name_node) = definition.child_by_field_name("name")
+            && let Some(name) = source.get(name_node.byte_range())
         {
             let start = definition.start_byte();
             let end = definition.end_byte().min(source.len());
             let end = start + source[start..end].trim_end_matches(['\r', '\n']).len();
-            definitions.push((name, start..end));
+            definitions.push(Define {
+                name,
+                range: start..end,
+                name_range: name_node.byte_range(),
+            });
         }
     }
     definitions

@@ -172,6 +172,13 @@ pub fn to_utf16_position(text: &str, pos: tree_sitter::Point) -> tree_sitter::Po
     tree_sitter::Point::new(pos.row, utf16_column)
 }
 
+pub fn byte_to_position(text: &str, offset: usize) -> tree_sitter::Point {
+    let prefix = &text[..offset];
+    let row = prefix.bytes().filter(|byte| *byte == b'\n').count();
+    let column = prefix.rsplit('\n').next().unwrap_or_default().len();
+    tree_sitter::Point::new(row, column)
+}
+
 #[macro_export]
 macro_rules! get_document_state {
     ($text_doc:ident, $line_nr:ident, $char_nr:ident, $none:expr, $log:ident) => {{
@@ -391,29 +398,26 @@ fn encode_no_definition() -> JsonValue {
     object! { "result": JsonValue::Null }
 }
 
-fn encode_definition_for_node(src: &imports::SourceNode) -> JsonValue {
-    let start = to_utf16_position(src.text, src.node.start_position());
-    let end = to_utf16_position(src.text, src.node.end_position());
-    log_dbg!(
-        DEFIN,
-        "Found {} definition in {} at ({},{}) - ({},{})",
-        src.node.kind(),
-        src.uri,
-        start.row,
-        start.column,
-        end.row,
-        end.column,
-    );
-
+fn encode_source_location(src: &imports::SourceRange) -> JsonValue {
+    let start = to_utf16_position(src.text, src.start);
+    let end = to_utf16_position(src.text, src.end);
     object! {
-        "result": {
-            "uri": src.uri,
-            "range": {
-                "start": { "line": start.row, "character": start.column,},
-                "end": {"line": end.row, "character": end.column, },
-            },
+        "uri": src.uri,
+        "range": {
+            "start": { "line": start.row, "character": start.column },
+            "end": { "line": end.row, "character": end.column },
         },
     }
+}
+
+fn encode_definition_for_range(src: &imports::SourceRange) -> JsonValue {
+    let location = encode_source_location(src);
+    log_dbg!(DEFIN, "Found definition: {}", location);
+    object! { "result": location }
+}
+
+fn encode_definition_for_node(src: &imports::SourceNode) -> JsonValue {
+    encode_definition_for_range(&imports::SourceRange::from(*src))
 }
 
 fn encode_definition(content: JsonValue) -> JsonValue {
@@ -477,28 +481,24 @@ fn encode_no_references() -> JsonValue {
 }
 
 fn encode_references_for_nodes(ref_nodes: Vec<imports::SourceNode>) -> JsonValue {
+    encode_references_for_ranges(ref_nodes.into_iter().map(imports::SourceRange::from))
+}
+
+fn encode_references_for_ranges<'t>(
+    refs: impl IntoIterator<Item = imports::SourceRange<'t>>,
+) -> JsonValue {
     let mut location = JsonValue::new_array();
 
-    if ref_nodes.is_empty() {
-        return encode_no_references();
-    }
-
     let mut seen = HashSet::new();
-    for src in ref_nodes {
-        if !seen.insert((src.uri, src.node.start_byte(), src.node.end_byte())) {
+    for src in refs {
+        if !seen.insert((src.uri, src.start, src.end)) {
             continue;
         }
-        let start = to_utf16_position(src.text, src.node.start_position());
-        let end = to_utf16_position(src.text, src.node.end_position());
+        let _ = location.push(encode_source_location(&src));
+    }
 
-        let loc = object! {
-            "uri": src.uri,
-            "range": {
-                "start": { "line": start.row, "character": start.column },
-                 "end": { "line": end.row, "character": end.column },
-            },
-        };
-        let _ = location.push(loc);
+    if location.is_empty() {
+        return encode_no_references();
     }
 
     let data = object! {
@@ -1366,6 +1366,24 @@ mod tests {
     use super::*;
     use std::sync::atomic::{AtomicUsize, Ordering};
     static URI_COUNTER: AtomicUsize = AtomicUsize::new(0);
+
+    #[test]
+    fn test_encode_source_location_from_bytes() {
+        let text = r#"
+#define VALUE "é"
+"#;
+        let tree = parser::parse(text).unwrap();
+        let src = imports::SourceNode { uri: "file:///test.bt", text, node: tree.root_node() };
+        let defs = parser::find_source_file_defines(&src.node, text);
+        let range = imports::SourceRange::from_bytes(src, &defs[0].range);
+        let loc = encode_source_location(&range);
+
+        assert_eq!(loc["uri"], src.uri);
+        assert_eq!(loc["range"]["start"]["line"], 1);
+        assert_eq!(loc["range"]["start"]["character"], 0);
+        assert_eq!(loc["range"]["end"]["line"], 1);
+        assert_eq!(loc["range"]["end"]["character"], 17);
+    }
 
     fn document_content_setup(text: &str, line_nr: usize, char_nr: usize) -> JsonValue {
         let uri = format!("file:///main_test{}.bt", URI_COUNTER.fetch_add(1, Ordering::Relaxed));

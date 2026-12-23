@@ -347,12 +347,12 @@ fn add_macros(src: &SourceNode, items: &mut JsonValue) {
 }
 
 fn add_source_file_defines(node: &Node, text: &str, items: &mut JsonValue) {
-    for (name, range) in parser::find_source_file_defines(node, text) {
-        let Some(directive) = text.get(range) else {
+    for def in parser::find_source_file_defines(node, text) {
+        let Some(directive) = text.get(def.range) else {
             continue;
         };
         let item = object! {
-            "label": name,
+            "label": def.name,
             "kind": CompletionItemKind::Constant,
             "documentation": directive,
         };

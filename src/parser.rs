@@ -1536,7 +1536,7 @@ pub fn find_source_file_macros<'t>(this_node: &Node<'t>, text: &str) -> Vec<Macr
     macros
 }
 
-pub fn find_source_file_defines<'s>(node: &Node, text: &'s str) -> Vec<(&'s str, Range<usize>)> {
+pub fn find_source_file_defines<'s>(node: &Node, text: &'s str) -> Vec<c_parser::Define<'s>> {
     let Some(source_file) = node_to_source_file(*node) else {
         return Vec::new();
     };
@@ -1553,7 +1553,11 @@ pub fn find_source_file_defines<'s>(node: &Node, text: &'s str) -> Vec<(&'s str,
     let offset = preamble.start_byte();
     c_parser::find_defines(source)
         .into_iter()
-        .map(|(name, range)| (name, offset + range.start..offset + range.end))
+        .map(|mut def| {
+            def.range = offset + def.range.start..offset + def.range.end;
+            def.name_range = offset + def.name_range.start..offset + def.name_range.end;
+            def
+        })
         .collect()
 }
 
@@ -2495,9 +2499,10 @@ begin {
         let definitions = find_source_file_defines(&tree.root_node(), text);
 
         assert_eq!(definitions.len(), 1);
-        let (name, range) = &definitions[0];
-        assert_eq!(*name, "VALUE");
-        assert_eq!(text.get(range.clone()), Some("#define VALUE 42"));
+        let def = &definitions[0];
+        assert_eq!(def.name, "VALUE");
+        assert_eq!(text.get(def.range.clone()), Some("#define VALUE 42"));
+        assert_eq!(text.get(def.name_range.clone()), Some("VALUE"));
     }
 
     #[test]
