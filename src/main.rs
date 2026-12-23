@@ -527,7 +527,7 @@ fn encode_references(content: JsonValue) -> JsonValue {
     if let Some(var) = map_var
         && main_node.kind() != "macro_definition"
     {
-        let graphs = imports::collect_reference_graphs(&uri, &text_doc);
+        let graphs = imports::collect_import_graphs(&uri, &text_doc);
         let src = imports::SourceNode { node: var, ..src };
         let refs = imports::find_global_map_references(&src, &graphs, incl_decl);
         return encode_references_for_nodes(refs);
@@ -560,7 +560,7 @@ fn encode_references(content: JsonValue) -> JsonValue {
     if let Some(node) = macro_node {
         let macro_name = node.utf8_text(text.as_bytes()).unwrap_or_default();
         log_dbg!(REFER, "References for macro: {}", macro_name);
-        let graphs = imports::collect_reference_graphs(&uri, &text_doc);
+        let graphs = imports::collect_import_graphs(&uri, &text_doc);
         let src = imports::SourceNode { node, ..src };
         let refs = imports::find_macro_references(&src, &graphs, incl_decl);
         return encode_references_for_nodes(refs);

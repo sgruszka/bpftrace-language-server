@@ -250,13 +250,13 @@ pub fn imported_sources(imports: &HashMap<String, Arc<TextDocument>>) -> Vec<Sou
         .collect()
 }
 
-pub struct ReferenceGraph {
+pub struct ImportGraph {
     root_uri: String,
     root: Arc<TextDocument>,
     imports: HashMap<String, Arc<TextDocument>>,
 }
 
-impl ReferenceGraph {
+impl ImportGraph {
     fn sources<'t>(&'t self, active: &SourceNode<'t>) -> Vec<SourceNode<'t>> {
         let mut sources = imported_sources(&self.imports);
         if let Some(tree) = &self.root.syntax_tree {
@@ -281,7 +281,7 @@ fn canonical_uri(uri: &str) -> String {
         .unwrap_or_else(|| uri.to_owned())
 }
 
-pub fn collect_reference_graphs(uri: &str, doc: &Arc<TextDocument>) -> Vec<ReferenceGraph> {
+pub fn collect_import_graphs(uri: &str, doc: &Arc<TextDocument>) -> Vec<ImportGraph> {
     let key = canonical_uri(uri);
     // Rebuild reverse imports from open scripts so edits and closed documents
     // are reflected in each reference request.
@@ -313,12 +313,12 @@ pub fn collect_reference_graphs(uri: &str, doc: &Arc<TextDocument>) -> Vec<Refer
         if imports.contains_key(&key) {
             // Use the active document's tree for the reference target.
             imports.insert(key.clone(), doc.clone());
-            graphs.push(ReferenceGraph { root_uri: root_key, root, imports });
+            graphs.push(ImportGraph { root_uri: root_key, root, imports });
         }
     }
 
     if graphs.is_empty() {
-        return vec![ReferenceGraph {
+        return vec![ImportGraph {
             root_uri: uri.to_owned(),
             root: doc.clone(),
             imports: collect_imported_documents(uri),
@@ -391,7 +391,7 @@ pub fn find_macro_definition<'t>(
 
 pub fn find_macro_references<'t>(
     src: &SourceNode<'t>,
-    graphs: &'t [ReferenceGraph],
+    graphs: &'t [ImportGraph],
     include_declaration: bool,
 ) -> Vec<SourceNode<'t>> {
     let Ok(name) = src.node.utf8_text(src.text.as_bytes()) else {
@@ -449,7 +449,7 @@ pub fn find_macro_references<'t>(
 
 pub fn find_global_map_references<'t>(
     src: &SourceNode<'t>,
-    graphs: &'t [ReferenceGraph],
+    graphs: &'t [ImportGraph],
     include_declaration: bool,
 ) -> Vec<SourceNode<'t>> {
     let Some(name) =
