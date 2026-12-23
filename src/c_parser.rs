@@ -19,14 +19,13 @@ static C_PARSER: LazyLock<Option<CParser>> = LazyLock::new(|| {
         log_err!("Failed to load the C grammar: {error}");
         return None;
     }
-    let find_defines =
-        match Query::new(&language, "[(preproc_def) (preproc_function_def)] @definition") {
-            Ok(query) => query,
-            Err(error) => {
-                log_err!("Failed to query C macro definitions: {error}");
-                return None;
-            }
-        };
+    let find_defines = match Query::new(&language, "(preproc_def) @definition") {
+        Ok(query) => query,
+        Err(error) => {
+            log_err!("Failed to query C macro definitions: {error}");
+            return None;
+        }
+    };
 
     Some(CParser { parser: Mutex::new(parser), find_defines })
 });
