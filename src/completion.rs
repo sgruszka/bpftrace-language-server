@@ -1061,6 +1061,13 @@ fn encode_completion_for_line(
     encode_completion_for_new_line(line_str, &compl)
 }
 
+fn encode_completion_for_map_declaration(node: &Node, text: &str) -> JsonValue {
+    let mut items = JsonValue::new_array();
+    add_source_file_defines(node, text, &mut items);
+
+    object! { "result": { "isIncomplete": true, "items": items } }
+}
+
 fn encode_completion_for_config_block() -> JsonValue {
     let mut items = JsonValue::new_array();
 
@@ -1189,9 +1196,8 @@ pub fn encode_completion(content: JsonValue) -> JsonValue {
     if loc == SyntaxLocation::MapDeclaration
         && let Some(_ident) = parser::is_location_identifier(&node, line_nr, char_nr)
     {
-        let mut items = JsonValue::new_array();
-        add_source_file_defines(&node, text, &mut items);
-        return object! { "result": { "isIncomplete": true, "items": items } };
+        log_dbg!(COMPL, "Completion for map declaration");
+        return encode_completion_for_map_declaration(&node, text);
     }
 
     if loc == SyntaxLocation::ConfigBlock {
