@@ -518,16 +518,34 @@ pub fn find_macro_expression_parameter_references<'t>(
     Some(refs)
 }
 
-fn is_bare_macro_use(ident: &Node, text: &str, version: (u16, u16)) -> bool {
-    assert!(!is_callee_identifier(ident));
+fn can_be_bare_use(ident: &Node, text: &str) -> bool {
+    if ident.is_missing() || is_callee_identifier(ident) {
+        return false;
+    }
 
     let Ok(name) = ident.utf8_text(text.as_bytes()) else {
         return false;
     };
 
-    // bpftrace reserves bare builtin names like `pid` and `arg0`, even when
-    // a local macro shares the name.
-    if is_bare_builtin(name) {
+    // Reserved bare builtins such as `pid` and `arg0` take precedence over macros.
+    // Also exclude formal macro parameter declarations.
+    if is_bare_builtin(name) || ident.parent().is_some_and(|p| p.kind() == "macro_parameters") {
+        return false;
+    }
+
+    // Restrict bare identifiers to valid expression contexts.
+    let Some(scope) = std::iter::successors(ident.parent(), Node::parent).find(|node| {
+        matches!(node.kind(), "action" | "predicate" | "macro_definition" | "map_declaration")
+    }) else {
+        return false;
+    };
+
+    // A macro parameter named foo shadows a global macro or define named foo.
+    find_macro_expression_parameter(text, &scope, name).is_none()
+}
+
+fn is_bare_macro_use(ident: &Node, text: &str, version: (u16, u16)) -> bool {
+    if !can_be_bare_use(ident, text) {
         return false;
     }
 
@@ -540,9 +558,9 @@ fn is_bare_macro_use(ident: &Node, text: &str, version: (u16, u16)) -> bool {
         return false;
     };
 
-    // Exclude formal macro parameters and identifiers interpreted as type operands.
+    // Exclude identifiers interpreted as type operands.
     if !is_value_identifier(ident, &parent)
-        || matches!(parent.kind(), "macro_parameters" | "sizeof_expression" | "typeof_expression")
+        || matches!(parent.kind(), "sizeof_expression" | "typeof_expression")
     {
         return false;
     }
@@ -557,15 +575,27 @@ fn is_bare_macro_use(ident: &Node, text: &str, version: (u16, u16)) -> bool {
         return false;
     }
 
-    // Restrict bare macro uses to valid expression contexts.
-    let Some(scope) = std::iter::successors(Some(parent), Node::parent).find(|node| {
-        matches!(node.kind(), "action" | "predicate" | "macro_definition" | "map_declaration")
-    }) else {
+    true
+}
+
+pub fn is_define_use(ident: &Node, text: &str) -> bool {
+    if !can_be_bare_use(ident, text) {
+        return false;
+    }
+
+    let Some(parent) = ident.parent() else {
         return false;
     };
 
-    // A macro parameter named foo shadows a global macro named foo.
-    find_macro_expression_parameter(text, &scope, name).is_none()
+    match parent.kind() {
+        // Only the first operand can be a C macro expression.
+        "offsetof_expression" => parent.child_by_field_name("type") == Some(*ident),
+
+        // Tree-sitter parses sizeof(MAX) as a type_specifier.
+        "type_specifier" => parent.parent().is_some_and(|p| p.kind() == "sizeof_expression"),
+
+        _ => is_value_identifier(ident, &parent),
+    }
 }
 
 pub fn is_location_macro_name<'t>(
@@ -603,10 +633,8 @@ pub fn is_location_macro_body<'t>(
     None
 }
 pub fn is_macro_use(ident: &Node, text: &str) -> bool {
-    if is_callee_identifier(ident) {
-        return is_simple_callee_identifier(ident);
-    }
-    is_bare_macro_use(ident, text, bpftrace_major_minor_version())
+    is_simple_callee_identifier(ident)
+        || is_bare_macro_use(ident, text, bpftrace_major_minor_version())
 }
 
 pub fn is_location_macro_use<'t>(
@@ -1991,6 +2019,51 @@ begin {
         let ident = is_location_identifier(&tree.root_node(), 2, 17).unwrap();
 
         assert!(!is_bare_macro_use(&ident, text, (0, 26)));
+        assert!(is_define_use(&ident, text));
+    }
+
+    #[test]
+    fn test_define_use_in_sizeof() {
+        let text = r#"
+begin {
+  print(sizeof(MAX));
+}
+"#;
+        let tree = setup_syntax_tree(text);
+        let ident = identifier_at(&tree.root_node(), 2, 16).unwrap();
+
+        assert_eq!(ident.utf8_text(text.as_bytes()).unwrap(), "MAX");
+        assert!(is_define_use(&ident, text));
+        assert!(!is_bare_macro_use(&ident, text, (0, 26)));
+    }
+
+    #[test]
+    fn test_define_use_in_offsetof_operand() {
+        let text = r#"
+begin {
+  print(offsetof(OBJ, x));
+}
+"#;
+        let tree = setup_syntax_tree(text);
+        let ident = identifier_at(&tree.root_node(), 2, 18).unwrap();
+
+        assert_eq!(ident.utf8_text(text.as_bytes()).unwrap(), "OBJ");
+        assert!(is_define_use(&ident, text));
+        assert!(!is_bare_macro_use(&ident, text, (0, 26)));
+    }
+
+    #[test]
+    fn test_define_use_excludes_offsetof_member() {
+        let text = r#"
+begin {
+  print(offsetof(struct Foo, MAX));
+}
+"#;
+        let tree = setup_syntax_tree(text);
+        let ident = identifier_at(&tree.root_node(), 2, 30).unwrap();
+
+        assert_eq!(ident.utf8_text(text.as_bytes()).unwrap(), "MAX");
+        assert!(!is_define_use(&ident, text));
     }
 
     #[test]
