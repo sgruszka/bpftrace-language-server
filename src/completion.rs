@@ -1186,6 +1186,14 @@ pub fn encode_completion(content: JsonValue) -> JsonValue {
         return data;
     }
 
+    if loc == SyntaxLocation::MapDeclaration
+        && let Some(_ident) = parser::is_location_identifier(&node, line_nr, char_nr)
+    {
+        let mut items = JsonValue::new_array();
+        add_source_file_defines(&node, text, &mut items);
+        return object! { "result": { "isIncomplete": true, "items": items } };
+    }
+
     if loc == SyntaxLocation::ConfigBlock {
         log_dbg!(COMPL, "Completion for config block");
         return encode_completion_for_config_block();
@@ -1585,6 +1593,18 @@ begin {
 }
 "#;
         let result = encode_completion(document_content_setup(text, 4, 10));
+
+        let item = result["result"]["items"].members().find(|item| item["label"] == "MAX").unwrap();
+        assert!(item["documentation"].as_str().unwrap().contains("#define MAX 64"));
+    }
+
+    #[test]
+    fn test_define_completion_in_map_declaration() {
+        let text = r#"
+#define MAX 64
+let @m = hash(MA);
+"#;
+        let result = encode_completion(document_content_setup(text, 2, 16));
 
         let item = result["result"]["items"].members().find(|item| item["label"] == "MAX").unwrap();
         assert!(item["documentation"].as_str().unwrap().contains("#define MAX 64"));
