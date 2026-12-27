@@ -373,7 +373,7 @@ fn add_retval(probes: &Probes, items: &mut JsonValue) {
 
     let retval_item = object! {
         "label": item_info.name,
-        "kind" : CompletionItemKind::Keyword,
+        "kind" : CompletionItemKind::Variable,
         "detail": item_info.detail,
         "documentation" : {
             "kind": "markdown",
@@ -393,7 +393,7 @@ fn add_args(probes: &Probes, items: &mut JsonValue) {
 
     let completion_args = object! {
         "label": item_info.name,
-        "kind" : CompletionItemKind::Keyword,
+        "kind" : CompletionItemKind::Variable,
         "detail" : item_info.detail,
         "documentation" : {
             "kind": "markdown",
@@ -2399,6 +2399,7 @@ fentry:vmlinux:find_ge_pid {
         let result = encode_completion(document_content_setup(text, 2, 10));
         let item =
             result["result"]["items"].members().find(|item| item["label"] == "args").unwrap();
+        assert_eq!(item["kind"], CompletionItemKind::Variable as u8);
         assert_eq!(item["detail"], "builtin variable");
         assert!(
             item["documentation"]["value"]
@@ -2449,6 +2450,7 @@ kretprobe:vmlinux:posix_timer_fn {
         let result = encode_completion(json_content);
         let item =
             result["result"]["items"].members().find(|item| item["label"] == "retval").unwrap();
+        assert_eq!(item["kind"], CompletionItemKind::Variable as u8);
         assert_eq!(item["detail"], "builtin variable");
         assert!(
             item["documentation"]["value"]
