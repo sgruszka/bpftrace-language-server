@@ -260,7 +260,9 @@ pub fn get_details_for_btf_field(
     member: &BtfVariable,
     res_type: Option<&BtfResolvedType>,
 ) -> ItemInfo {
-    let detail = match (member.kind, member.bits.is_some()) {
+    let is_bitfield = member.bits.is_some()
+        || res_type.is_some_and(|res_type| res_type.type_suffix.starts_with(':'));
+    let detail = match (member.kind, is_bitfield) {
         (Some(BtfVariableKind::FunctionParameter), _) => "C function parameter",
         (Some(BtfVariableKind::UnionField), true) => "C union bitfield",
         (Some(BtfVariableKind::UnionField), false) => "C union field",
