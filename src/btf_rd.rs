@@ -1335,7 +1335,20 @@ pub struct BtfComposite {
 }
 
 pub fn btf_resolve_variable(btf: &Btf, variable: &BtfVariable) -> Option<BtfResolvedType> {
-    btf_resolve_type(variable.owner.as_deref().unwrap_or(btf), variable.type_id)
+    let mut res_type =
+        btf_resolve_type(variable.owner.as_deref().unwrap_or(btf), variable.type_id)?;
+
+    if let Some(owner) = &variable.owner
+        && let Some(actual_type) = res_type.actual_type.as_mut()
+        && actual_type.owner.is_none()
+    {
+        actual_type.owner = Some(owner.clone());
+        for member in &mut actual_type.members {
+            member.owner = Some(owner.clone());
+        }
+    }
+
+    Some(res_type)
 }
 
 pub fn btf_resolve_type(btf: &Btf, type_id: u32) -> Option<BtfResolvedType> {
