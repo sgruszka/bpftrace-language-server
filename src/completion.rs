@@ -85,7 +85,7 @@ fn add_items_from_btf_member(btf: Arc<Btf>, member: &BtfVariable, items: &mut Js
             );
         }
     } else {
-        let item_info = docs::get_details_for_btf_field(member, member_type.as_ref());
+        let item_info = docs::get_details_for_btf_field(&btf, member, member_type.as_ref());
         let completion = object! {
             "label": item_info.name,
             "kind": CompletionItemKind::Field,
@@ -2386,7 +2386,42 @@ fentry:vmlinux:posixtimer_send_sigqueue {
         let result = encode_completion(document_content_setup(text, 2, 21));
         let item = result["result"]["items"].members().find(|item| item["label"] == "cpu").unwrap();
         assert_eq!(item["detail"], "C union field");
-        assert_eq!(item["documentation"]["value"], "```c\nstruct cpu_timer cpu;\n```");
+        let docs = item["documentation"]["value"].as_str().unwrap();
+        assert!(docs.starts_with("```c\nstruct cpu_timer cpu;\n```"));
+        assert!(docs.contains("struct cpu_timer\n{"));
+    }
+
+    #[test]
+    fn test_args_completion_for_struct_pointer() {
+        let text = r#"
+fentry:vmlinux:find_ge_pid {
+  print(args.
+}
+"#;
+        let result = encode_completion(document_content_setup(text, 2, 13));
+        let item = result["result"]["items"].members().find(|item| item["label"] == "ns").unwrap();
+        let docs = item["documentation"]["value"].as_str().unwrap();
+        assert!(docs.starts_with("```c\nstruct pid_namespace *ns;\n```"));
+        assert!(docs.contains("struct pid_namespace\n{"));
+        assert!(
+            docs.split_whitespace().collect::<Vec<_>>().join(" ").contains("unsigned int level;")
+        );
+    }
+
+    #[test]
+    fn test_args_completion_for_union_type() {
+        let text = r#"
+fentry:vmlinux:posixtimer_send_sigqueue {
+  print(args.tmr->
+}
+"#;
+        let result = encode_completion(document_content_setup(text, 2, 18));
+        let item = result["result"]["items"].members().find(|item| item["label"] == "it").unwrap();
+        let docs = item["documentation"]["value"].as_str().unwrap();
+        assert!(docs.contains("union \n{"));
+        assert!(
+            docs.split_whitespace().collect::<Vec<_>>().join(" ").contains("struct cpu_timer cpu;")
+        );
     }
 
     #[test]
@@ -2436,6 +2471,30 @@ fentry:vmlinux:vfs_write, fentry:vmlinux:vfs_writev {
         assert_eq!(items[0]["label"], "registered");
         assert_eq!(items[0]["detail"], "C struct bitfield");
         assert_eq!(items[0]["documentation"]["value"], "```c\nunsigned int registered:1;\n```");
+    }
+
+    #[test]
+    fn test_probe_arg_struct_pointer_completion() {
+        let items = items_from_probe_args(
+            ["struct pid_namespace * ns".to_owned()].into_iter(),
+            "tracepoint:example:probe",
+        );
+        let docs = items[0]["documentation"]["value"].as_str().unwrap();
+        assert!(docs.starts_with("```c\nstruct pid_namespace * ns;\n```"));
+        assert!(docs.contains("struct pid_namespace\n{"));
+        assert!(
+            docs.split_whitespace().collect::<Vec<_>>().join(" ").contains("unsigned int level;")
+        );
+    }
+
+    #[test]
+    fn test_uprobe_arg_struct_pointer_completion() {
+        let items = items_from_probe_args(
+            ["struct file * f".to_owned()].into_iter(),
+            "uprobe:/bin/example:read_file",
+        );
+        assert_eq!(items[0]["detail"], "C function parameter");
+        assert_eq!(items[0]["documentation"]["value"], "```c\nstruct file * f;\n```");
     }
 
     #[test]

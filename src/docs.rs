@@ -9,7 +9,9 @@ use crate::btf_rd::{
 use crate::imports::SourceDefine;
 use crate::log_mod::{self, DOCUM};
 use crate::parser;
-use crate::probes::{Probes, is_rawtracepoint_probe, is_uprobe, probe_use_btf};
+use crate::probes::{
+    Probes, is_rawtracepoint_probe, is_tracepoint_probe, is_uprobe, probe_use_btf,
+};
 use crate::{log_dbg, log_err};
 
 #[derive(Default)]
@@ -257,6 +259,7 @@ fn declaration_docs(declaration: &str) -> String {
 }
 
 pub fn get_details_for_btf_field(
+    btf: &Btf,
     member: &BtfVariable,
     res_type: Option<&BtfResolvedType>,
 ) -> ItemInfo {
@@ -269,9 +272,12 @@ pub fn get_details_for_btf_field(
         (Some(BtfVariableKind::StructField) | None, true) => "C struct bitfield",
         (Some(BtfVariableKind::StructField) | None, false) => "C struct field",
     };
-    let docs = res_type
+    let mut docs = res_type
         .map(|res_type| declaration_docs(&btf_item_to_str(res_type, Some(member))))
         .unwrap_or_default();
+    if let Some(actual_type) = res_type.and_then(|res_type| res_type.actual_type.as_ref()) {
+        append_composite_docs(&mut docs, btf, actual_type, false);
+    }
     ItemInfo { name: member.name.clone(), detail: detail.to_owned(), docs }
 }
 
@@ -289,7 +295,19 @@ pub fn get_details_for_probe_arg(arg: &str, probe: &str) -> Option<ItemInfo> {
     } else {
         detail
     };
-    Some(ItemInfo { name: name.to_owned(), detail: detail.to_owned(), docs: declaration_docs(arg) })
+    let mut item_info =
+        ItemInfo { name: name.to_owned(), detail: detail.to_owned(), docs: declaration_docs(arg) };
+    let is_kernel_probe =
+        probe_use_btf(probe) || is_tracepoint_probe(probe) || is_rawtracepoint_probe(probe);
+    if is_kernel_probe
+        && arg.split_whitespace().any(|token| matches!(token, "struct" | "union"))
+        && let Some((btf, _, res_type)) =
+            btf_resolve_container_members(std::iter::once(arg.to_owned()), vec!["args", ".", name])
+        && let Some(actual_type) = res_type.actual_type.as_ref()
+    {
+        append_composite_docs(&mut item_info.docs, &btf, actual_type, false);
+    }
+    Some(item_info)
 }
 
 fn append_composite_docs(docs: &mut String, btf: &Btf, actual_type: &BtfComposite, is_args: bool) {
@@ -340,7 +358,7 @@ pub fn get_details_by_btf(probes: &Probes, field_expr: Vec<&str>) -> Option<Item
             format!("Return value of {}\n\n{}", resolved_func.name, declaration_docs(&declaration));
         item_info
     } else {
-        get_details_for_btf_field(&res_var, Some(&res_type))
+        return Some(get_details_for_btf_field(btf, &res_var, Some(&res_type)));
     };
 
     if let Some(actual_type) = res_type.actual_type {
@@ -380,26 +398,18 @@ pub fn get_details_by_cmd(probes: &Probes, field_expr: Vec<&str>) -> Option<Item
         return Some(item_info);
     }
 
-    let direct_arg = if matches!(field_expr.as_slice(), ["args", "." | "->", _]) {
+    if matches!(field_expr.as_slice(), ["args", "." | "->", _]) {
         let probe = probes.probes_vec.first()?;
-        probe_args
+        if let Some(item_info) = probe_args
             .iter()
             .filter_map(|arg| get_details_for_probe_arg(arg, probe))
             .find(|arg| arg.name == name)
-    } else {
-        None
-    };
-
-    if let Some((btf, res_var, res_type)) =
-        btf_resolve_container_members(probe_args.into_iter(), field_expr)
-    {
-        let mut item_info =
-            direct_arg.unwrap_or_else(|| get_details_for_btf_field(&res_var, Some(&res_type)));
-        if let Some(actual_type) = res_type.actual_type {
-            append_composite_docs(&mut item_info.docs, &btf, &actual_type, false);
+        {
+            return Some(item_info);
         }
-        Some(item_info)
-    } else {
-        direct_arg
     }
+
+    let (btf, res_var, res_type) =
+        btf_resolve_container_members(probe_args.into_iter(), field_expr)?;
+    Some(get_details_for_btf_field(&btf, &res_var, Some(&res_type)))
 }
