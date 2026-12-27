@@ -34,9 +34,9 @@ fn hover_from_completion_items(
     let docs = &item["documentation"]["value"];
 
     let hover = if include_name {
-        format!("{item_name} - {detail}\n{docs}")
+        format!("{item_name} - {detail}\n\n{docs}")
     } else {
-        format!("{detail}\n{docs}")
+        format!("{detail}\n\n{docs}")
     };
     log_vdbg!(HOVER, "Hover:\n{:?}", hover);
 
