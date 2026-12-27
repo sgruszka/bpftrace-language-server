@@ -135,14 +135,16 @@ CONFIG_DEBUG_INFO_BTF_MODULES=y
 ## Client
 
 ### Neovim LSP configuration
-If the bpftrace filetype is recognized (if not, see blow), register the language server in Neovim `init.lua`. Ensure `bpftrace-language-server` is in `PATH`, or specify its full path. See [documentation]( https://neovim.io/doc/user/lsp.html) for details.
+If the bpftrace filetype is recognized (if not, see below), register the language server in Neovim `init.lua`. Ensure `bpftrace-language-server` is in `PATH`, or specify its full path. See [documentation]( https://neovim.io/doc/user/lsp.html) for details.
+
 ```lua
 -- LSP config for bpftrace-language-server
 vim.lsp.config['bpftrace-language-server'] = {
-  -- Command and arguments to start the server.
+  -- Command and arguments to start the server
   cmd = { '/PATH/TO/bpftrace-language-server/target/debug/bpftrace-language-server' },
-
- -- Filetypes to automatically attach to
+  -- Workspace root for references in unopened scripts (when using imports)
+  root_dir = vim.fn.getcwd(),
+  -- Filetypes to automatically attach to
   filetypes = { 'bpftrace' },
 }
 -- Enable the server
