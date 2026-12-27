@@ -9,7 +9,7 @@ use crate::btf_rd::{
 use crate::imports::SourceDefine;
 use crate::log_mod::{self, DOCUM};
 use crate::parser;
-use crate::probes::{Probes, is_uprobe, probe_use_btf};
+use crate::probes::{Probes, is_rawtracepoint_probe, is_uprobe, probe_use_btf};
 use crate::{log_dbg, log_err};
 
 #[derive(Default)]
@@ -282,8 +282,11 @@ pub fn get_details_for_probe_arg(arg: &str, probe: &str) -> Option<ItemInfo> {
         _ => (arg, "C struct field"),
     };
     let (_, name) = declaration.rsplit_once(char::is_whitespace)?;
-    let detail =
-        if probe_use_btf(probe) || is_uprobe(probe) { "C function parameter" } else { detail };
+    let detail = if probe_use_btf(probe) || is_uprobe(probe) || is_rawtracepoint_probe(probe) {
+        "C function parameter"
+    } else {
+        detail
+    };
     Some(ItemInfo { name: name.to_owned(), detail: detail.to_owned(), docs: declaration_docs(arg) })
 }
 

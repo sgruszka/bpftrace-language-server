@@ -2439,6 +2439,16 @@ fentry:vmlinux:vfs_write, fentry:vmlinux:vfs_writev {
     }
 
     #[test]
+    fn test_rawtracepoint_parameter_completion() {
+        for probe in ["rawtracepoint:fuse:fuse_request_end", "rt:fuse:fuse_request_end"] {
+            let items =
+                items_from_probe_args(["struct fuse_req * req".to_owned()].into_iter(), probe);
+            assert_eq!(items[0]["label"], "req");
+            assert_eq!(items[0]["detail"], "C function parameter");
+        }
+    }
+
+    #[test]
     fn test_kretprobe_retval_completion() {
         let text = r#"
 kretprobe:vmlinux:posix_timer_fn {
