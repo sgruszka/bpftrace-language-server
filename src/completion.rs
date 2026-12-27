@@ -1712,6 +1712,7 @@ macro increment($x) {
         let mut params = items.members().filter(|item| item["label"] == "$x");
         let param = params.next().unwrap();
 
+        assert_eq!(param["detail"], "macro scratch variable parameter");
         assert!(param["documentation"].as_str().unwrap().contains(".bt:2"));
         assert!(params.next().is_none());
         assert!(items.members().any(|item| item["label"] == "$local"));
@@ -1738,6 +1739,7 @@ begin {
         let param = maps.next().unwrap();
 
         assert_eq!(param["label"], "@hits");
+        assert_eq!(param["detail"], "macro map variable parameter");
         assert!(param["documentation"].as_str().unwrap().contains(".bt:2"));
         assert!(maps.next().is_none());
     }

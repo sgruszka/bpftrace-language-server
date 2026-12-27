@@ -42,12 +42,13 @@ pub fn get_details_for_variable(
     text: &str,
     file_name: &str,
 ) -> Option<ItemInfo> {
-    let kind = match node.kind() {
-        "map_variable" => "map variable",
-        "scratch_variable" => "scratch variable",
-        "identifier" if node.parent().is_some_and(|parent| parent.kind() == "macro_parameters") => {
-            "macro expression parameter"
-        }
+    let is_macro_param = node.parent().is_some_and(|parent| parent.kind() == "macro_parameters");
+    let kind = match (node.kind(), is_macro_param) {
+        ("map_variable", true) => "macro map variable parameter",
+        ("scratch_variable", true) => "macro scratch variable parameter",
+        ("identifier", true) => "macro expression parameter",
+        ("map_variable", false) => "map variable",
+        ("scratch_variable", false) => "scratch variable",
         _ => return None,
     };
     let location = format!("Definition at {file_name}:{}", node.start_position().row + 1);

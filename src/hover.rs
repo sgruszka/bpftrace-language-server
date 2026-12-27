@@ -572,7 +572,7 @@ macro first(@values) {
         let result = encode_hover(document_content_setup(text, 2, 3));
         let hover = result["result"]["contents"].as_str().unwrap();
 
-        assert!(hover.contains("@values - map variable"));
+        assert!(hover.starts_with("@values - macro map variable parameter\n"));
         assert!(hover.contains(".bt:2"));
     }
 
@@ -601,7 +601,7 @@ macro increment($value) {
         let result = encode_hover(document_content_setup(text, 2, 3));
         let hover = result["result"]["contents"].as_str().unwrap();
 
-        assert!(hover.contains("$value - scratch variable"));
+        assert!(hover.starts_with("$value - macro scratch variable parameter\n"));
         assert!(hover.contains(".bt:2"));
     }
 
