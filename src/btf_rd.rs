@@ -658,12 +658,20 @@ impl BtfTypeTrait for BtfTypeEnum64 {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum BtfVariableKind {
+    StructField,
+    UnionField,
+    FunctionParameter,
+}
+
 // For struct/union fields, function parameters, etc ...
 #[derive(Clone)]
 pub struct BtfVariable {
     pub name: String,
     pub type_id: u32,
     pub bits: Option<u32>,
+    pub kind: Option<BtfVariableKind>,
     owner: Option<Arc<Btf>>,
 }
 
@@ -702,7 +710,13 @@ impl BtfTypeFunc {
             let name = this_split.get_name(raw_param.name_off).to_owned();
             let type_id = raw_param.type_id;
 
-            params.push(BtfVariable { name, type_id, bits: None, owner: None });
+            params.push(BtfVariable {
+                name,
+                type_id,
+                bits: None,
+                kind: Some(BtfVariableKind::FunctionParameter),
+                owner: None,
+            });
         }
 
         params
@@ -720,6 +734,10 @@ fn composite_members(
     off += 12;
 
     let mut members: Vec<BtfVariable> = Vec::new();
+    let kind = match btf_raw_type.get_kind() {
+        BTF_KIND_UNION => BtfVariableKind::UnionField,
+        _ => BtfVariableKind::StructField,
+    };
 
     for _ in 0..btf_raw_type.get_vlen() {
         let raw_member_res: binrw::BinResult<BtfRawMember> = split.read_raw_struct(off);
@@ -741,7 +759,13 @@ fn composite_members(
 
         let bits = if bitfield_size > 0 { Some(bitfield_size) } else { None };
 
-        members.push(BtfVariable { name, type_id: raw_member.type_id, bits, owner: None });
+        members.push(BtfVariable {
+            name,
+            type_id: raw_member.type_id,
+            bits,
+            kind: Some(kind),
+            owner: None,
+        });
     }
 
     members
@@ -1595,6 +1619,9 @@ pub fn btf_resolve_container_members(
         let Some(var_name) = tokens.last() else {
             continue;
         };
+        if field_expr.get(2).copied() != Some(var_name) {
+            continue;
+        }
 
         let (res_var, res_type) = btf_iterate_members(&btf, var_name, &actual_type, field_expr)?;
         log_dbg!(
@@ -1651,12 +1678,13 @@ pub fn btf_iterate_members(
             // We don't have pointer type_id, use struct/union type_id
             type_id: comp.type_id,
             bits: None,
+            kind: None,
             owner: comp.owner.clone(),
         }
     } else {
         let second_name = name_chain[0];
-        let first_param = comp.members.iter().find(|p| p.name == *second_name)?;
-        iterate_over_names_chain(btf, first_param, &name_chain)?
+        let first_param = find_member(btf, comp, second_name)?;
+        iterate_over_names_chain(btf, &first_param, &name_chain)?
     };
 
     let cur_type = btf_resolve_variable(btf, &cur_var)?;
@@ -1704,6 +1732,7 @@ pub fn btf_iterate_function_args(
             type_id: func.ret_type_id,
             name: "retval".to_owned(),
             bits: None,
+            kind: None,
             owner: None,
         };
         let cur_type = btf_resolve_variable(btf, &ret_var)?;
@@ -1719,6 +1748,7 @@ pub fn btf_iterate_function_args(
                 type_id: func.ret_type_id,
                 name: "retval".to_owned(),
                 bits: None,
+                kind: None,
                 owner: None,
             };
             return Some((cur_var, cur_type));
@@ -1731,8 +1761,13 @@ pub fn btf_iterate_function_args(
         }
     } else {
         // Convert BtfFunction to BtfResolvedType
-        let cur_var =
-            BtfVariable { type_id: func.type_id, name: func.name.clone(), bits: None, owner: None };
+        let cur_var = BtfVariable {
+            type_id: func.type_id,
+            name: func.name.clone(),
+            bits: None,
+            kind: None,
+            owner: None,
+        };
         let func_args = BtfComposite {
             type_id: func.proto_id,
             type_name: func.full_name.clone(),

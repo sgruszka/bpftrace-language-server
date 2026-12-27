@@ -201,21 +201,18 @@ fn encode_hover_for_field_expression(
     log_dbg!(HOVER, "Found probes vec {:?}", probes_vec);
     let probes = Probes::new(probes_vec);
 
-    let hover = if probes.btf_probe_args.is_some() {
-        let Some(item_info) = docs::get_details_by_btf(&probes, field_expr, true) else {
-            return empty_data;
-        };
-
-        item_info.detail + &item_info.docs
+    let item_info = if probes.btf_probe_args.is_some() {
+        docs::get_details_by_btf(&probes, field_expr)
     } else if !field_expr.is_empty() && field_expr[0] == "args" {
-        let Some(item_info) = docs::get_details_by_cmd(&probes, field_expr, true) else {
-            return empty_data;
-        };
-
-        item_info.detail + &item_info.docs
+        docs::get_details_by_cmd(&probes, field_expr)
     } else {
         return empty_data;
     };
+
+    let Some(item_info) = item_info else {
+        return empty_data;
+    };
+    let hover = format!("{} - {}\n\n{}", item_info.name, item_info.detail, item_info.docs);
 
     log_vdbg!(HOVER, "Hover:\n{:?}", hover);
 
@@ -1091,6 +1088,9 @@ fentry:vmlinux:find_ge_pid {
         let result = encode_hover(json_content);
 
         let formatted_hover = result["result"]["contents"].as_str().unwrap();
+        assert!(formatted_hover.starts_with(
+            "args - builtin variable\n\nStruct representing arguments of find_ge_pid\n\n"
+        ));
         let hover = formatted_hover.split_whitespace().collect::<Vec<_>>().join(" ");
 
         println!("{hover:?}");
@@ -1123,6 +1123,20 @@ fentry:vmlinux:find_ge_pid {
         assert!(hover.contains(r"const char* source;"));
     }
 
+    #[cfg(all(test, feature = "live_system_tests"))]
+    #[test]
+    fn test_hover_for_uprobe_parameter() {
+        assert_eq!(setup_bpftrace_root_permissions(), Ok(()));
+        let text = r#"
+u:target/debug/bpftrace-language-server:ts_query_new {
+  print(args.source_len);
+}
+"#;
+        let result = encode_hover(document_content_setup(text, 2, 14));
+        let hover = result["result"]["contents"].as_str().unwrap();
+        assert_eq!(hover, "source_len - C function parameter\n\n```c\nuint32_t source_len;\n```");
+    }
+
     #[test]
     fn test_hover_inside_call_expression() {
         let text = r#"
@@ -1133,6 +1147,7 @@ fentry:vmlinux:find_ge_pid {
         let result = encode_hover(json_content);
 
         let formatted_hover = result["result"]["contents"].as_str().unwrap();
+        assert!(formatted_hover.starts_with("ns - C function parameter\n\n"));
         let hover = formatted_hover.split_whitespace().collect::<Vec<_>>().join(" ");
 
         println!("{hover:?}");
@@ -1149,7 +1164,7 @@ fentry:vmlinux:find_ge_pid {
         let result = encode_hover(json_content);
 
         let formatted_hover = result["result"]["contents"].as_str().unwrap();
-        assert_eq!(formatted_hover.lines().count(), 2);
+        assert_eq!(formatted_hover, "level - C struct field\n\n```c\nunsigned int level;\n```");
 
         let hover = formatted_hover.split_whitespace().collect::<Vec<_>>().join(" ");
 
@@ -1166,6 +1181,10 @@ fexit:vmlinux:find_ge_pid {
         let result = encode_hover(json_content);
 
         let formatted_hover = result["result"]["contents"].as_str().unwrap();
+        assert!(
+            formatted_hover
+                .starts_with("retval - builtin variable\n\nReturn value of find_ge_pid\n\n")
+        );
         let hover = formatted_hover.split_whitespace().collect::<Vec<_>>().join(" ");
 
         println!("{hover:?}");
@@ -1235,7 +1254,10 @@ tracepoint:syscalls:sys_enter_openat2, {
         let result = encode_hover(json_content);
 
         let formatted_hover = result["result"]["contents"].as_str().unwrap();
-        assert_eq!(formatted_hover.lines().count(), 7);
+        assert!(
+            formatted_hover
+                .starts_with("args - builtin variable\n\nStruct representing common arguments of ")
+        );
 
         let hover = formatted_hover.split_whitespace().collect::<Vec<_>>().join(" ");
 
@@ -1265,6 +1287,33 @@ fentry:vmlinux:async_schedule_node_domain {
         println!("{hover:?}");
         assert!(hover.contains("struct async_domain"));
         assert!(hover.contains("registered:1"));
+    }
+
+    #[test]
+    fn test_hover_for_union_field() {
+        let text = r#"
+fentry:vmlinux:posixtimer_send_sigqueue {
+  print(args.tmr->it.cpu);
+}
+"#;
+        let result = encode_hover(document_content_setup(text, 2, 21));
+        let hover = result["result"]["contents"].as_str().unwrap();
+        assert!(hover.starts_with("cpu - C union field\n\n```c\nstruct cpu_timer cpu;\n```"));
+    }
+
+    #[test]
+    fn test_hover_for_struct_bitfield() {
+        let text = r#"
+fentry:vmlinux:async_schedule_node_domain {
+  print(args.domain->registered);
+}
+"#;
+        let result = encode_hover(document_content_setup(text, 2, 21));
+        let hover = result["result"]["contents"].as_str().unwrap();
+        assert_eq!(
+            hover,
+            "registered - C struct bitfield\n\n```c\nunsigned int registered:1;\n```"
+        );
     }
 
     // This test is slow, it has to read availabe traces,
@@ -1304,6 +1353,7 @@ tracepoint:xhci-hcd:xhci_dbc_alloc_request {
         let result = encode_hover(json_content);
 
         let formatted_hover = result["result"]["contents"].as_str().unwrap();
+        assert!(formatted_hover.starts_with("req - C struct field\n\n"));
         let hover = formatted_hover.split_whitespace().collect::<Vec<_>>().join(" ");
 
         println!("{hover:?}");
@@ -1313,6 +1363,20 @@ tracepoint:xhci-hcd:xhci_dbc_alloc_request {
         assert!(hover.contains("struct list_head list_pool;"));
         assert!(hover.contains("union xhci_trb * trb;"));
         assert!(hover.contains("unsigned int direction:1;"));
+    }
+
+    #[cfg(all(test, feature = "live_system_tests"))]
+    #[test]
+    fn test_hover_for_tracepoint_scalar_field() {
+        assert_eq!(setup_bpftrace_root_permissions(), Ok(()));
+        let text = r#"
+tracepoint:dma:dma_alloc {
+  print(args.dma_addr);
+}
+"#;
+        let result = encode_hover(document_content_setup(text, 2, 14));
+        let hover = result["result"]["contents"].as_str().unwrap();
+        assert_eq!(hover, "dma_addr - C struct field\n\n```c\nu64 dma_addr;\n```");
     }
 
     #[cfg(all(test, feature = "live_system_tests"))]

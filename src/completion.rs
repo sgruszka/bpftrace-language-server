@@ -68,34 +68,32 @@ impl From<CompletionItemKind> for JsonValue {
 static FENTRY_KFUNC_NAME: OnceLock<&'static str> = OnceLock::new();
 
 fn add_items_from_btf_member(btf: Arc<Btf>, member: &BtfVariable, items: &mut JsonValue) {
-    if let Some(member_type) = btf_resolve_variable(&btf, member) {
-        // Anonymous member with named or inserted struct/union
-        if member.name.is_empty() {
-            if let Some(actual_type) = member_type.actual_type {
-                for m in actual_type.members.iter() {
-                    add_items_from_btf_member(btf.clone(), m, items);
-                }
-            } else {
-                log_err!(
-                    "No actual_type for anonymous container, type_id {} actual_type_id {}",
-                    member_type.type_id,
-                    member_type.actual_type_id
-                );
+    let member_type = btf_resolve_variable(&btf, member);
+    // Anonymous member with named or inserted struct/union
+    if member.name.is_empty()
+        && let Some(member_type) = member_type.as_ref()
+    {
+        if let Some(actual_type) = &member_type.actual_type {
+            for m in actual_type.members.iter() {
+                add_items_from_btf_member(btf.clone(), m, items);
             }
         } else {
-            let detail = btf_item_to_str(&member_type, Some(member));
-            let completion = object! {
-                "label": member.name.clone(),
-                "kind" : 5,
-                "detail" : detail,
-                // "documentation" : field_type,
-            };
-            let _ = items.push(completion);
+            log_err!(
+                "No actual_type for anonymous container, type_id {} actual_type_id {}",
+                member_type.type_id,
+                member_type.actual_type_id
+            );
         }
     } else {
+        let item_info = docs::get_details_for_btf_field(member, member_type.as_ref());
         let completion = object! {
-            "label": member.name.clone(),
-            "kind" : 5,
+            "label": item_info.name,
+            "kind": CompletionItemKind::Field,
+            "detail": item_info.detail,
+            "documentation": {
+                "kind": "markdown",
+                "value": item_info.docs,
+            },
         };
         let _ = items.push(completion);
     }
@@ -117,25 +115,21 @@ fn items_from_resolved_btf(btf: Arc<Btf>, btf_tuple: &(BtfVariable, BtfResolvedT
     items
 }
 
-fn items_from_probe_args(probe_args_iter: impl Iterator<Item = String>) -> JsonValue {
+fn items_from_probe_args(probe_args_iter: impl Iterator<Item = String>, probe: &str) -> JsonValue {
     let mut items = JsonValue::new_array();
 
     for arg in probe_args_iter {
-        let tokens: Vec<&str> = arg.split(" ").collect();
-        if tokens.len() <= 1 {
+        let Some(item_info) = docs::get_details_for_probe_arg(&arg, probe) else {
             continue;
-        }
-        let end = tokens.len() - 1;
-
-        // let field = format!("args.{}", tokens[end]);
-        let field = tokens[end];
-        let _field_type = tokens[0..end].join(" ").to_string();
+        };
         let completion = object! {
-            "label": field,
-            "kind" : 5,
-            "detail" : arg, //field_type.clone(),
-            // TODO
-            // "documentation" : field_type,
+            "label": item_info.name,
+            "kind": CompletionItemKind::Field,
+            "detail": item_info.detail,
+            "documentation": {
+                "kind": "markdown",
+                "value": item_info.docs,
+            },
         };
         let _ = items.push(completion);
     }
@@ -167,7 +161,7 @@ fn encode_completion_for_field_expression(
         let probe_args_iter = probe_args.into_iter();
 
         if (field_expr.len() == 1 || field_expr.len() == 2) && field_expr[0] == "args" {
-            items = items_from_probe_args(probe_args_iter)
+            items = items_from_probe_args(probe_args_iter, probe)
         } else if let Some((btf, res_var, res_type)) =
             btf_resolve_container_members(probe_args_iter, field_expr)
         {
@@ -374,10 +368,11 @@ fn add_c_defines(
 }
 
 fn add_retval(probes: &Probes, items: &mut JsonValue) {
-    let item_info = docs::get_details_by_btf(probes, vec!["retval"], false).unwrap_or_default();
+    let item_info = docs::get_details_by_btf(probes, vec!["retval"])
+        .unwrap_or_else(|| docs::ItemInfo::builtin_variable("retval"));
 
     let retval_item = object! {
-        "label": r#"retval"#,
+        "label": item_info.name,
         "kind" : CompletionItemKind::Keyword,
         "detail": item_info.detail,
         "documentation" : {
@@ -390,14 +385,14 @@ fn add_retval(probes: &Probes, items: &mut JsonValue) {
 
 fn add_args(probes: &Probes, items: &mut JsonValue) {
     let item_info = if probes.properties.use_btf {
-        docs::get_details_by_btf(probes, vec!["args"], false)
+        docs::get_details_by_btf(probes, vec!["args"])
     } else {
-        docs::get_details_by_cmd(probes, vec!["args"], false)
+        docs::get_details_by_cmd(probes, vec!["args"])
     }
-    .unwrap_or_default();
+    .unwrap_or_else(|| docs::ItemInfo::builtin_variable("args"));
 
     let completion_args = object! {
-        "label": "args",
+        "label": item_info.name,
         "kind" : CompletionItemKind::Keyword,
         "detail" : item_info.detail,
         "documentation" : {
@@ -2198,6 +2193,10 @@ macro foo(value) {
 
         let result = encode_completion(json_content);
         assert!(result["result"]["items"].len() > 0);
+        let item =
+            result["result"]["items"].members().find(|item| item["label"] == "source_len").unwrap();
+        assert_eq!(item["detail"], "C function parameter");
+        assert_eq!(item["documentation"]["value"], "```c\nuint32_t source_len;\n```");
 
         let functions = vec!["language", "source", "source_len", "error_type"];
         check_completion_resutls(result, functions);
@@ -2222,6 +2221,10 @@ macro foo(value) {
 
         let result = encode_completion(json_content);
         assert!(result["result"]["items"].len() > 0);
+        let clock =
+            result["result"]["items"].members().find(|item| item["label"] == "clock").unwrap();
+        assert_eq!(clock["detail"], "C function parameter");
+        assert!(clock["documentation"]["value"].as_str().unwrap().contains("clock;"));
 
         let fields = vec!["tp", "clock"];
         check_completion_resutls(result, fields);
@@ -2273,6 +2276,12 @@ macro foo(value) {
 
         let result = encode_completion(json_content);
         assert_eq!(result["result"]["items"].len(), 4);
+        let item = result["result"]["items"]
+            .members()
+            .find(|item| item["label"] == "__syscall_nr")
+            .unwrap();
+        assert_eq!(item["detail"], "C struct field");
+        assert_eq!(item["documentation"]["value"], "```c\nint __syscall_nr;\n```");
 
         let fields = vec!["how", "mode", "usize"];
         check_completion_resutls_negative(&result, fields);
@@ -2360,10 +2369,72 @@ fentry:vmlinux:async_schedule_node_domain {
         let result = encode_completion(json_content);
         assert!(result["result"]["items"].len() == 2);
 
+        assert_eq!(result["result"]["items"][1]["detail"].as_str(), Some("C struct bitfield"));
         assert_eq!(
-            result["result"]["items"][1]["detail"].as_str(),
-            Some("unsigned int registered:1")
+            result["result"]["items"][1]["documentation"]["value"],
+            "```c\nunsigned int registered:1;\n```"
         );
+    }
+
+    #[test]
+    fn test_args_completion_for_union_field() {
+        let text = r#"
+fentry:vmlinux:posixtimer_send_sigqueue {
+  print(args.tmr->it.
+}
+"#;
+        let result = encode_completion(document_content_setup(text, 2, 21));
+        let item = result["result"]["items"].members().find(|item| item["label"] == "cpu").unwrap();
+        assert_eq!(item["detail"], "C union field");
+        assert_eq!(item["documentation"]["value"], "```c\nstruct cpu_timer cpu;\n```");
+    }
+
+    #[test]
+    fn test_args_builtin_completion() {
+        let text = r#"
+fentry:vmlinux:find_ge_pid {
+  print(ar
+}
+"#;
+        let result = encode_completion(document_content_setup(text, 2, 10));
+        let item =
+            result["result"]["items"].members().find(|item| item["label"] == "args").unwrap();
+        assert_eq!(item["detail"], "builtin variable");
+        assert!(
+            item["documentation"]["value"]
+                .as_str()
+                .unwrap()
+                .starts_with("Struct representing arguments of find_ge_pid\n\n")
+        );
+    }
+
+    #[test]
+    fn test_args_builtin_completion_for_multiple_probes() {
+        let text = r#"
+fentry:vmlinux:vfs_write, fentry:vmlinux:vfs_writev {
+  print(ar
+}
+"#;
+        let result = encode_completion(document_content_setup(text, 2, 10));
+        let item =
+            result["result"]["items"].members().find(|item| item["label"] == "args").unwrap();
+        assert_eq!(item["detail"], "builtin variable");
+        assert!(
+            item["documentation"]["value"].as_str().unwrap().starts_with(
+                "Struct representing common arguments of vfs_write and vfs_writev\n\n"
+            )
+        );
+    }
+
+    #[test]
+    fn test_probe_arg_bitfield_completion() {
+        let items = items_from_probe_args(
+            ["unsigned int registered:1".to_owned()].into_iter(),
+            "tracepoint:example:probe",
+        );
+        assert_eq!(items[0]["label"], "registered");
+        assert_eq!(items[0]["detail"], "C struct bitfield");
+        assert_eq!(items[0]["documentation"]["value"], "```c\nunsigned int registered:1;\n```");
     }
 
     #[test]
@@ -2376,6 +2447,15 @@ kretprobe:vmlinux:posix_timer_fn {
         let json_content = document_content_setup(text, 2, 14);
 
         let result = encode_completion(json_content);
+        let item =
+            result["result"]["items"].members().find(|item| item["label"] == "retval").unwrap();
+        assert_eq!(item["detail"], "builtin variable");
+        assert!(
+            item["documentation"]["value"]
+                .as_str()
+                .unwrap()
+                .starts_with("Return value of posix_timer_fn\n\n")
+        );
 
         check_completion_resutls(result, vec!["retval"]);
     }

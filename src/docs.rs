@@ -2,14 +2,14 @@ use std::path::Path;
 use tree_sitter::Node;
 
 use crate::args::find_common_args_by_cmd;
-use crate::btf_rd::{Btf, BtfComposite, BtfResolvedType};
+use crate::btf_rd::{Btf, BtfComposite, BtfResolvedType, BtfVariable, BtfVariableKind};
 use crate::btf_rd::{
     btf_item_to_str, btf_iterate_function_args, btf_resolve_container_members, btf_resolve_variable,
 };
 use crate::imports::SourceDefine;
 use crate::log_mod::{self, DOCUM};
 use crate::parser;
-use crate::probes::Probes;
+use crate::probes::{Probes, is_uprobe, probe_use_btf};
 use crate::{log_dbg, log_err};
 
 #[derive(Default)]
@@ -17,6 +17,12 @@ pub struct ItemInfo {
     pub name: String,
     pub detail: String,
     pub docs: String,
+}
+
+impl ItemInfo {
+    pub fn builtin_variable(name: &str) -> Self {
+        Self { name: name.to_owned(), detail: "builtin variable".to_owned(), docs: String::new() }
+    }
 }
 
 pub fn source_file_name(uri: &str) -> &str {
@@ -227,26 +233,80 @@ fn members_to_string(btf: &Btf, actual_type: &BtfComposite) -> String {
     out_str
 }
 
-fn get_args_details(probes_vec: &[String]) -> String {
+fn get_args_docs(probes_vec: &[String]) -> String {
     if probes_vec.len() > 1 {
         let (_, name1) = probes_vec[0].rsplit_once(":").unwrap_or_default();
         let (_, name2) = probes_vec[1].rsplit_once(":").unwrap_or_default();
         if probes_vec.len() > 2 {
-            format!("Struct representing common arguments of {}, {}, ...\n", name1, name2)
+            format!("Struct representing common arguments of {}, {}, ...", name1, name2)
         } else {
-            format!("Struct representing common arguments of {} and {}\n", name1, name2)
+            format!("Struct representing common arguments of {} and {}", name1, name2)
         }
     } else if probes_vec.len() == 1 {
-        let common = if probes_vec[0].contains("*") { " commmon " } else { " " };
+        let common = if probes_vec[0].contains("*") { " common " } else { " " };
         let (_, name) = probes_vec[0].rsplit_once(":").unwrap_or_default();
 
-        format!("Struct representing{}arguments of {}\n", common, name)
+        format!("Struct representing{}arguments of {}", common, name)
     } else {
         String::new()
     }
 }
 
-pub fn get_details_by_btf(probes: &Probes, field_expr: Vec<&str>, hover: bool) -> Option<ItemInfo> {
+fn declaration_docs(declaration: &str) -> String {
+    format!("```c\n{declaration};\n```")
+}
+
+pub fn get_details_for_btf_field(
+    member: &BtfVariable,
+    res_type: Option<&BtfResolvedType>,
+) -> ItemInfo {
+    let detail = match (member.kind, member.bits.is_some()) {
+        (Some(BtfVariableKind::FunctionParameter), _) => "C function parameter",
+        (Some(BtfVariableKind::UnionField), true) => "C union bitfield",
+        (Some(BtfVariableKind::UnionField), false) => "C union field",
+        (Some(BtfVariableKind::StructField) | None, true) => "C struct bitfield",
+        (Some(BtfVariableKind::StructField) | None, false) => "C struct field",
+    };
+    let docs = res_type
+        .map(|res_type| declaration_docs(&btf_item_to_str(res_type, Some(member))))
+        .unwrap_or_default();
+    ItemInfo { name: member.name.clone(), detail: detail.to_owned(), docs }
+}
+
+pub fn get_details_for_probe_arg(arg: &str, probe: &str) -> Option<ItemInfo> {
+    let arg = arg.trim();
+    let (declaration, detail) = match arg.rsplit_once(':') {
+        Some((declaration, bits)) if bits.trim().parse::<u32>().is_ok() => {
+            (declaration.trim_end(), "C struct bitfield")
+        }
+        _ => (arg, "C struct field"),
+    };
+    let (_, name) = declaration.rsplit_once(char::is_whitespace)?;
+    let detail =
+        if probe_use_btf(probe) || is_uprobe(probe) { "C function parameter" } else { detail };
+    Some(ItemInfo { name: name.to_owned(), detail: detail.to_owned(), docs: declaration_docs(arg) })
+}
+
+fn append_composite_docs(docs: &mut String, btf: &Btf, actual_type: &BtfComposite, is_args: bool) {
+    if is_args {
+        docs.push_str("\n\n```c\nstruct {\n");
+    } else {
+        docs.push_str(&format!("\n\n```c\n{}\n{{\n", actual_type.type_name));
+    }
+    docs.push_str(&members_to_string(btf, actual_type));
+    docs.push_str(if is_args { "} args;\n```" } else { "};\n```" });
+}
+
+fn unresolved_probe_details(name: &str, is_builtin: bool) -> ItemInfo {
+    let detail = if is_builtin { "builtin variable" } else { "C field" };
+    ItemInfo {
+        name: name.to_owned(),
+        detail: detail.to_owned(),
+        docs: "Probe list did not resolve to any probes, no valid arguments".to_owned(),
+    }
+}
+
+pub fn get_details_by_btf(probes: &Probes, field_expr: Vec<&str>) -> Option<ItemInfo> {
     log_dbg!(
         DOCUM,
         "Looking for details of field expression '{:?}' with probes '{:?}' using BTF",
@@ -254,73 +314,38 @@ pub fn get_details_by_btf(probes: &Probes, field_expr: Vec<&str>, hover: bool) -
         probes.probes_vec
     );
 
-    let name = field_expr.last()?.to_string();
+    let name = *field_expr.last()?;
+    let is_args = matches!(field_expr.as_slice(), ["args"]);
+    let is_retval = matches!(field_expr.as_slice(), ["retval" | "retval()"]);
 
     if probes.probes_vec.is_empty() {
-        return Some(ItemInfo {
-            name,
-            detail: String::new(),
-            docs: "Probe list did not resolve to any probes, no valid arguments".to_owned(),
-        });
-    }
-
-    let mut is_args = false;
-    if field_expr.len() == 1 && field_expr[0] == "args" {
-        is_args = true;
-    }
-
-    let mut is_retval = false;
-    if field_expr.len() == 1 && field_expr[0] == "retval" {
-        is_retval = true;
+        return Some(unresolved_probe_details(name, is_args || is_retval));
     }
 
     let (btf, resolved_func) = probes.btf_probe_args.as_ref()?;
-    let func_name = resolved_func.name.clone();
-
     let (res_var, res_type) = btf_iterate_function_args(btf, resolved_func, field_expr)?;
-    let declaration = btf_item_to_str(&res_type, Some(&res_var));
-    log_dbg!(DOCUM, "Found BTF variable declaration {}", declaration);
-
-    let mut detail = String::new();
-    let mut docs = String::new();
-
-    let c_open;
-    let c_close;
-    if hover {
-        c_open = "```c\n";
-        c_close = "";
-    } else {
-        c_open = "```c\n";
-        c_close = "\n"
-    }
-    //struct of all arguments of the traced function.
-    if is_args {
-        detail.push_str(&get_args_details(&probes.probes_vec));
+    let mut item_info = if is_args {
+        let mut item_info = ItemInfo::builtin_variable(name);
+        item_info.docs = get_args_docs(&probes.probes_vec);
+        item_info
     } else if is_retval {
-        detail.push_str(&format!("Return value of {}\n", func_name));
-        docs.push_str(&format!("{}{};{}\n", c_open, declaration, c_close));
-    } else if res_type.actual_type.is_some() {
-        detail = declaration;
-        detail.push_str(":\n");
+        let mut item_info = ItemInfo::builtin_variable(name);
+        let declaration = btf_item_to_str(&res_type, Some(&res_var));
+        item_info.docs =
+            format!("Return value of {}\n\n{}", resolved_func.name, declaration_docs(&declaration));
+        item_info
     } else {
-        detail = format!("{}{};{}\n", c_open, declaration, c_close)
-    }
+        get_details_for_btf_field(&res_var, Some(&res_type))
+    };
 
     if let Some(actual_type) = res_type.actual_type {
-        let s = if is_args {
-            &format!("{}struct {{\n", c_open)
-        } else {
-            &format!("{}{}\n{{\n", c_open, actual_type.type_name)
-        };
-        docs.push_str(s);
-        docs.push_str(&members_to_string(btf, &actual_type));
-        docs.push_str(&format!("}}{};{}", if is_args { " args" } else { "" }, c_close));
+        append_composite_docs(&mut item_info.docs, btf, &actual_type, is_args);
     }
 
-    Some(ItemInfo { name, detail, docs })
+    Some(item_info)
 }
 
-pub fn get_details_by_cmd(probes: &Probes, field_expr: Vec<&str>, hover: bool) -> Option<ItemInfo> {
+pub fn get_details_by_cmd(probes: &Probes, field_expr: Vec<&str>) -> Option<ItemInfo> {
     log_dbg!(
         DOCUM,
         "Looking for details of field expression '{:?}' with probes '{:?}' using command line",
@@ -328,50 +353,48 @@ pub fn get_details_by_cmd(probes: &Probes, field_expr: Vec<&str>, hover: bool) -
         probes.probes_vec
     );
 
-    let name = field_expr.last()?.to_string();
+    let name = *field_expr.last()?;
+    let is_args = matches!(field_expr.as_slice(), ["args"]);
 
     if probes.probes_vec.is_empty() {
-        return Some(ItemInfo {
-            name,
-            detail: String::new(),
-            docs: "Probe list did not resolve to any probes, no valid arguments".to_owned(),
-        });
+        return Some(unresolved_probe_details(name, is_args));
     }
 
     let probe_args = find_common_args_by_cmd(&probes.probes_vec)?;
 
     log_dbg!(DOCUM, "Found probe args by command: {:?}\n", probe_args);
 
-    let c_open;
-    let c_close;
-    if hover {
-        c_open = "```c\n";
-        c_close = "";
-    } else {
-        c_open = "```c\n";
-        c_close = "\n";
-    }
-
-    let mut detail = String::new();
-    let mut docs = String::new();
-
-    if field_expr.len() == 1 && field_expr[0] == "args" {
-        detail = get_args_details(&probes.probes_vec);
-
-        docs.push_str(&format!("{}struct {{\n", c_open));
+    if is_args {
+        let mut item_info = ItemInfo::builtin_variable(name);
+        item_info.docs = get_args_docs(&probes.probes_vec);
+        item_info.docs.push_str("\n\n```c\nstruct {\n");
         for arg in probe_args {
-            docs.push_str(&format!("{:<indent$}{};\n", "", arg, indent = 8));
+            item_info.docs.push_str(&format!("{:<indent$}{};\n", "", arg.trim(), indent = 8));
         }
-        docs.push_str(&format!("}} args;{}", c_close));
-    } else if let Some((btf, res_var, res_type)) =
-        btf_resolve_container_members(probe_args.into_iter(), field_expr)
-        && let Some(actual_type) = res_type.actual_type
-    {
-        let s = &format!("{}{}\n{{\n", c_open, actual_type.type_name);
-        docs.push_str(s);
-        docs.push_str(&members_to_string(&btf, &actual_type));
-        docs.push_str(&format!("}} {};{}", res_var.name, c_close));
+        item_info.docs.push_str("} args;\n```");
+        return Some(item_info);
     }
 
-    Some(ItemInfo { name, detail, docs })
+    let direct_arg = if matches!(field_expr.as_slice(), ["args", "." | "->", _]) {
+        let probe = probes.probes_vec.first()?;
+        probe_args
+            .iter()
+            .filter_map(|arg| get_details_for_probe_arg(arg, probe))
+            .find(|arg| arg.name == name)
+    } else {
+        None
+    };
+
+    if let Some((btf, res_var, res_type)) =
+        btf_resolve_container_members(probe_args.into_iter(), field_expr)
+    {
+        let mut item_info =
+            direct_arg.unwrap_or_else(|| get_details_for_btf_field(&res_var, Some(&res_type)));
+        if let Some(actual_type) = res_type.actual_type {
+            append_composite_docs(&mut item_info.docs, &btf, &actual_type, false);
+        }
+        Some(item_info)
+    } else {
+        direct_arg
+    }
 }
