@@ -31,7 +31,7 @@ pub fn get_details_for_c_define(def: &SourceDefine) -> Option<ItemInfo> {
     let line = crate::byte_to_position(def.src.text, def.define.range.start).row + 1;
     Some(ItemInfo {
         name: name.to_owned(),
-        detail: format!("{name} - C macro"),
+        detail: "C macro".to_owned(),
         docs: format!("Definition at {file_name}:{line}\n```c\n{directive}\n```"),
     })
 }
@@ -54,7 +54,7 @@ pub fn get_details_for_variable(
     let docs = parser::node_to_variable_definition(node, text)
         .map(|definition| format!("{location}\n```\n{definition}\n```"))
         .unwrap_or(location);
-    Some(ItemInfo { name: var_name.to_owned(), detail: format!("{var_name} - {kind}"), docs })
+    Some(ItemInfo { name: var_name.to_owned(), detail: kind.to_owned(), docs })
 }
 
 pub fn get_details_for_macro(node: &Node, text: &str, file_name: &str) -> Option<ItemInfo> {
@@ -74,7 +74,7 @@ pub fn get_details_for_macro(node: &Node, text: &str, file_name: &str) -> Option
         .join(", ");
     let line = node.start_position().row + 1;
     let docs = format!("Definition at {file_name}:{line}\n```\nmacro {name}({parameters})\n```");
-    Some(ItemInfo { name: name.to_owned(), detail: format!("{name} - bpftrace macro"), docs })
+    Some(ItemInfo { name: name.to_owned(), detail: "bpftrace macro".to_owned(), docs })
 }
 
 fn is_anonymous_type(res_type: &BtfResolvedType) -> bool {

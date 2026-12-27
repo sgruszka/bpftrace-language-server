@@ -1732,6 +1732,7 @@ begin {
             }
         });
         let hover = result["result"]["contents"].as_str().unwrap();
+        assert!(hover.starts_with("LIMIT - C macro\n"));
         assert!(hover.contains("Definition at constants.bt:2"));
         assert!(hover.contains("#define LIMIT 64"));
         DOCUMENTS_STATE.close(&root);

@@ -874,8 +874,7 @@ fn add_small_case_builtins(items: &mut JsonValue) {
     let item = object! {
         "label": r#"begin"#,
         "kind" : 8,
-        "detail": r#"begin
-    "#,
+        "detail": "probe provider",
         "documentation" : {
             "kind": "markdown",
             "value": r#"Built-in event
@@ -890,8 +889,7 @@ Special built-in event provided by the bpftrace runtime.
     let item = object! {
         "label": r#"end"#,
         "kind" : 8,
-        "detail": r#"end
-    "#,
+        "detail": "probe provider",
         "documentation" : {
             "kind": "markdown",
             "value": r#"Built-in event
@@ -1603,6 +1601,7 @@ begin {
         let result = encode_completion(document_content_setup(text, 4, 10));
 
         let item = result["result"]["items"].members().find(|item| item["label"] == "MAX").unwrap();
+        assert_eq!(item["detail"], "C macro");
         assert!(item["documentation"].as_str().unwrap().contains("#define MAX 64"));
     }
 
@@ -1633,7 +1632,7 @@ begin {
         let item = result["result"]["items"].members().find(|item| item["label"] == "foo").unwrap();
         let detail = item["detail"].as_str().unwrap();
         let documentation = item["documentation"].as_str().unwrap();
-        assert!(detail.contains(r"foo - bpftrace macro"));
+        assert_eq!(detail, "bpftrace macro");
         println!("{documentation:?}");
         assert!(documentation.contains(r"Definition at completion_test"));
         assert!(documentation.contains(r".bt:2"));
@@ -1684,6 +1683,8 @@ begin {
             let result = encode_completion(content);
             let item =
                 result["result"]["items"].members().find(|item| item["label"] == label).unwrap();
+            let detail = if label.starts_with('$') { "scratch variable" } else { "map variable" };
+            assert_eq!(item["detail"], detail);
             assert!(item["documentation"].as_str().unwrap().contains(definition));
         }
 
@@ -1757,7 +1758,7 @@ macro show(value) {
 
         let param =
             values.iter().find(|item| item["kind"] == CompletionItemKind::Variable as u8).unwrap();
-        assert!(param["detail"].as_str().unwrap().contains("macro expression parameter"));
+        assert_eq!(param["detail"], "macro expression parameter");
         assert!(param["documentation"].as_str().unwrap().contains(".bt:4"));
     }
 
@@ -1799,6 +1800,16 @@ macro add(value) {
         let result = encode_completion(json_content);
         assert!(result["result"]["items"].len() > 0);
 
+        for (name, detail) in [
+            ("bswap", "synchronous function"),
+            ("printf", "asynchronous function"),
+            ("count", "map value function"),
+        ] {
+            let item =
+                result["result"]["items"].members().find(|item| item["label"] == name).unwrap();
+            assert_eq!(item["detail"], detail);
+        }
+
         let functions = vec![
             "bswap", "buf", "printf", "print", "str", "signal", "strncmp", "cpu", "curtask",
             "exit", "count", "avg", "kptr", "uptr",
@@ -1817,6 +1828,11 @@ macro add(value) {
         let items = &result["result"]["items"];
         assert_eq!(items.members().any(|item| item["label"] == "config"), version >= (0, 20));
         assert_eq!(items.members().any(|item| item["label"] == "import"), version >= (0, 25));
+        for item in
+            items.members().filter(|item| item["kind"] == CompletionItemKind::Interface as u8)
+        {
+            assert_eq!(item["detail"], "probe provider");
+        }
 
         let prefixes = vec![
             "struct",

@@ -112,31 +112,29 @@ fn add_json_obj(text: &mut String, doc_item: &DocItem, kind: usize) {
     text.push_str(&obj);
 }
 
-fn item_detail_and_kind(doc_item: &DocItem) -> (String, i32) {
-    let label = &doc_item.label;
-
+fn item_detail_and_kind(doc_item: &DocItem) -> (&'static str, i32) {
     let mut kind = 3;
-    let mut detail = format!("{} - synchronous function", label);
+    let mut detail = "synchronous function";
 
     if doc_item.helper_flags & MAP_VALUE == MAP_VALUE {
-        detail = format!("{} - map value function", label);
+        detail = "map value function";
     } else if doc_item.helper_flags & (IS_ASYNC | IS_UNSAFE) == (IS_ASYNC | IS_UNSAFE) {
-        detail = format!("{} - asynchronous *unsafe* function", label)
+        detail = "asynchronous *unsafe* function";
     } else if doc_item.helper_flags & IS_UNSAFE == IS_UNSAFE {
-        detail = format!("{} - synchronous *unsafe* function", label)
+        detail = "synchronous *unsafe* function";
     } else if doc_item.helper_flags & IS_ASYNC == IS_ASYNC {
-        detail = format!("{} - asynchronous function", label)
+        detail = "asynchronous function";
     } else if doc_item.helper_flags & IS_COMPTIME == IS_COMPTIME {
-        detail = format!("{} - compile-time function", label)
+        detail = "compile-time function";
     } else if doc_item.variants.len() == 1 {
         if !doc_item.variants[0].ends_with(")") {
             kind = 6;
-            detail = format!("{} - builtin variable", label);
+            detail = "builtin variable";
         }
     } else {
         for variant in &doc_item.variants {
             if !variant.ends_with(")") {
-                detail = format!("{} - builtin function/variable", label);
+                detail = "builtin function/variable";
                 break;
             }
         }
@@ -214,7 +212,7 @@ pub fn bpftrace_probe_providers(
             let (label, range) = parse_header(line).unwrap();
             doc_item.label = label.to_string();
             doc_item.version = parse_version(range).unwrap();
-            doc_item.detail = format!("{} - probe provider", doc_item.label);
+            doc_item.detail = "probe provider".to_owned();
 
             collected_probe = true;
             after_variants = false;

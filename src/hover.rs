@@ -21,15 +21,23 @@ use crate::{
 };
 use crate::{log_dbg, log_vdbg};
 
-fn hover_from_completion_items(items: &JsonValue, item_name: &str) -> Option<JsonValue> {
+fn hover_from_completion_items(
+    items: &JsonValue,
+    item_name: &str,
+    include_name: bool,
+) -> Option<JsonValue> {
     let item = items.members().find(|item| item["label"] == item_name)?;
 
     log_dbg!(HOVER, "Hover for '{}'", item_name);
 
-    let details = item["detail"].to_string();
+    let detail = &item["detail"];
     let docs = &item["documentation"]["value"];
 
-    let hover = details + "\n" + &docs.to_string();
+    let hover = if include_name {
+        format!("{item_name} - {detail}\n{docs}")
+    } else {
+        format!("{detail}\n{docs}")
+    };
     log_vdbg!(HOVER, "Hover:\n{:?}", hover);
 
     Some(object! {
@@ -47,7 +55,7 @@ fn encode_hover_for_builtin(node: &Node, text: &str) -> Option<JsonValue> {
     let mut items = JsonValue::new_array();
     bpftrace_stdlib_helpers(&mut items, bpftrace_major_minor_version());
 
-    hover_from_completion_items(&items, func)
+    hover_from_completion_items(&items, func, true)
 }
 
 fn encode_hover_for_macro(src: &SourceNode) -> JsonValue {
@@ -58,7 +66,7 @@ fn encode_hover_for_macro(src: &SourceNode) -> JsonValue {
 
     object! {
         "result": {
-            "contents": format!("{}\n{}", item_info.detail, item_info.docs),
+            "contents": format!("{} - {}\n{}", item_info.name, item_info.detail, item_info.docs),
         },
     }
 }
@@ -69,7 +77,7 @@ fn encode_hover_for_c_define(def: &imports::SourceDefine) -> JsonValue {
     };
     object! {
         "result": {
-            "contents": format!("{}\n{}", item_info.detail, item_info.docs),
+            "contents": format!("{} - {}\n{}", item_info.name, item_info.detail, item_info.docs),
         },
     }
 }
@@ -120,7 +128,7 @@ fn encode_hover_for_probe_provider(node: &Node, text: &str) -> JsonValue {
 
     let provider_name = provider_doc_name(provider);
 
-    let Some(hover) = hover_from_completion_items(&items, provider_name) else {
+    let Some(hover) = hover_from_completion_items(&items, provider_name, true) else {
         return empty_data;
     };
 
@@ -179,7 +187,7 @@ fn encode_hover_for_variable_definition(
 
     object! {
         "result": {
-            "contents": format!("{}\n{}", item_info.detail, item_info.docs),
+            "contents": format!("{} - {}\n{}", item_info.name, item_info.detail, item_info.docs),
         },
     }
 }
@@ -417,7 +425,7 @@ fn encode_hover_for_config_variable(node: &Node, text: &str) -> JsonValue {
     let mut items = JsonValue::new_array();
     bpftrace_config_variables(&mut items, bpftrace_major_minor_version());
 
-    let Some(hover) = hover_from_completion_items(&items, variable) else {
+    let Some(hover) = hover_from_completion_items(&items, variable, false) else {
         return empty_data;
     };
 
@@ -893,6 +901,18 @@ begin {
     }
 
     #[test]
+    fn test_hover_for_builtin_function() {
+        let text = r#"
+begin {
+  printf("%d", 1);
+}
+"#;
+        let result = encode_hover(document_content_setup(text, 2, 3));
+        let hover = result["result"]["contents"].as_str().unwrap();
+        assert!(hover.starts_with("printf - asynchronous function\n"));
+    }
+
+    #[test]
     fn test_hover_for_builtin_expression_identifiers() {
         let cases = [
             "begin { print(comm); }",
@@ -906,6 +926,7 @@ begin {
             let result = encode_hover(json_content);
             let hover = result["result"]["contents"].as_str().unwrap();
 
+            assert!(hover.starts_with("comm - builtin "));
             assert!(hover.contains("bpf_get_current_comm"), "hover in {text:?}: {hover:?}");
         }
     }
@@ -1024,6 +1045,7 @@ begin {
 
         let hover = result["result"]["contents"].as_str().unwrap();
         println!("{hover:?}");
+        assert!(hover.starts_with("fentry - probe provider\n"));
         assert!(hover.contains(r"fentry[:module]:function"));
         assert!(hover.contains(r"Kernel function entry probe using BTF"));
         assert!(hover.contains(r"Short name `f`"));
@@ -1037,6 +1059,7 @@ begin {
 
         let hover = result["result"]["contents"].as_str().unwrap();
         println!("{hover:?}");
+        assert!(hover.starts_with("tracepoint - probe provider\n"));
         assert!(hover.contains(r"tracepoint:subsys:event"));
         assert!(hover.contains(r"Kernel static tracepoint probe"));
         assert!(hover.contains(r"Short name `t`"));
@@ -1062,6 +1085,7 @@ begin {
 
         let hover = result["result"]["contents"].as_str().unwrap();
         println!("{hover:?}");
+        assert!(hover.starts_with("BEGIN - probe provider\n"));
         assert!(hover.contains(r"Special built-in event provided by the bpftrace runtime."));
     }
 
