@@ -204,6 +204,31 @@ pub fn resolve_import_paths(dir: &Path, imports: &[String]) -> Vec<PathBuf> {
 }
 
 impl DocumentsState {
+    pub fn find_workspace_scripts(&self) -> Vec<String> {
+        let mut dirs = self.0.read().unwrap().workspace_dirs.clone();
+        let mut files = Vec::new();
+
+        while let Some(dir) = dirs.pop() {
+            let Ok(entries) = fs::read_dir(&dir) else {
+                continue;
+            };
+
+            for entry in entries.flatten() {
+                let path = entry.path();
+                // Skip symbolic links to directories to avoid recursive loops.
+                if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+                    dirs.push(path);
+                } else if is_bt_file(&path) {
+                    files.push(path_to_uri(&normalize_path(&path)));
+                }
+            }
+        }
+
+        files.sort_unstable();
+        files.dedup();
+        files
+    }
+
     pub fn get_or_load(&self, uri: &str) -> Option<Arc<TextDocument>> {
         if let Some(doc) = self.get(uri).filter(|doc| doc.is_open) {
             return Some(doc);
@@ -683,6 +708,7 @@ pub fn find_global_map_variables<'t>(
 mod tests {
     use super::*;
     use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::{LazyLock, RwLock};
 
     struct TestDir(PathBuf);
 
@@ -708,6 +734,19 @@ mod tests {
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(&self.0);
         }
+    }
+
+    #[test]
+    fn test_find_workspace_scripts() {
+        let dir = TestDir::new();
+        let main = dir.add_file("main.bt", "");
+        let helper = dir.add_file("libs/helper.bt", "");
+        dir.add_file("libs/types.h", "");
+
+        let docs = DocumentsState(LazyLock::new(|| RwLock::new(DocumentsData::new())));
+        docs.0.write().unwrap().workspace_dirs = vec![dir.0.clone()];
+
+        assert_eq!(docs.find_workspace_scripts(), [helper, main]);
     }
 
     #[test]
