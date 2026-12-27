@@ -479,7 +479,7 @@ fn encode_definition(content: JsonValue) -> JsonValue {
             return encode_definition_for_node(&def);
         }
         if parser::is_c_define_use(&ident, text) {
-            let graphs = imports::collect_import_graphs(&uri, &text_doc, Some(imports));
+            let graphs = imports::collect_import_graphs(&uri, &text_doc, Some(imports), false);
             if let Some(def) = imports::find_c_define_definition(&src, &graphs) {
                 return encode_definition_for_range(&imports::SourceRange::from_bytes(
                     def.src,
@@ -564,7 +564,7 @@ fn encode_references(content: JsonValue) -> JsonValue {
     if matches!(loc, parser::SyntaxLocation::SourceFile | parser::SyntaxLocation::CDefinition)
         && let Some(define) = parser::is_location_c_define_name(&main_node, text, line_nr, char_nr)
     {
-        let graphs = imports::collect_import_graphs(&uri, &text_doc, None);
+        let graphs = imports::collect_import_graphs(&uri, &text_doc, None, true);
         let refs = imports::find_c_define_references(
             &src,
             define.name,
@@ -579,7 +579,7 @@ fn encode_references(content: JsonValue) -> JsonValue {
     if let Some(var) = map_var
         && main_node.kind() != "macro_definition"
     {
-        let graphs = imports::collect_import_graphs(&uri, &text_doc, None);
+        let graphs = imports::collect_import_graphs(&uri, &text_doc, None, true);
         let src = imports::SourceNode { node: var, ..src };
         let refs = imports::find_global_map_references(&src, &graphs, incl_decl);
         return encode_references_for_nodes(refs);
@@ -614,7 +614,7 @@ fn encode_references(content: JsonValue) -> JsonValue {
     {
         let name = node.utf8_text(text.as_bytes()).unwrap_or_default();
         log_dbg!(REFER, "References for identifier: {}", name);
-        let graphs = imports::collect_import_graphs(&uri, &text_doc, None);
+        let graphs = imports::collect_import_graphs(&uri, &text_doc, None, true);
         let src = imports::SourceNode { node, ..src };
         let refs = if macro_node.is_some() {
             imports::find_macro_references(&src, &graphs, incl_decl)

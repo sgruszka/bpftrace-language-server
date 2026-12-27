@@ -349,6 +349,7 @@ pub fn collect_import_graphs(
     uri: &str,
     doc: &Arc<TextDocument>,
     forward_imports: Option<HashMap<String, Arc<TextDocument>>>,
+    search_workspace: bool,
 ) -> Vec<ImportGraph> {
     let key = canonical_uri(uri);
     // Rebuild reverse imports from open scripts so edits and closed documents
@@ -362,6 +363,20 @@ pub fn collect_import_graphs(
         .filter(|(root_uri, doc)| doc.is_open && *root_uri != uri)
         .map(|(root_uri, doc)| (root_uri.clone(), doc.clone()))
         .collect();
+
+    // Reference requests also need importing scripts that are not open.
+    if search_workspace {
+        let mut seen: HashSet<_> = roots.iter().map(|(uri, _)| canonical_uri(uri)).collect();
+        seen.insert(key.clone());
+
+        for root_uri in DOCUMENTS_STATE.find_workspace_scripts() {
+            if seen.insert(root_uri.clone())
+                && let Some(root) = DOCUMENTS_STATE.get_or_load(&root_uri)
+            {
+                roots.push((root_uri, root));
+            }
+        }
+    }
     roots.sort_unstable_by(|a, b| a.0.cmp(&b.0));
 
     let mut graphs = Vec::new();
@@ -1869,6 +1884,46 @@ begin {
         assert_eq!(refs[0]["range"]["start"]["line"], 3);
         DOCUMENTS_STATE.close(&constants);
         DOCUMENTS_STATE.close(&root);
+    }
+
+    #[test]
+    fn test_references_from_unopened_importing_script() {
+        let dir = TestDir::new();
+        let text = r#"
+#define LIMIT 64
+"#;
+        let constants = dir.add_file("constants.bt", text);
+        let root = dir.add_file(
+            "main.bt",
+            r#"
+import "constants.bt";
+begin {
+  print(LIMIT);
+}
+"#,
+        );
+        let other = dir.add_file(
+            "other.bt",
+            r#"
+#define LIMIT 32
+begin {
+  print(LIMIT);
+}
+"#,
+        );
+        DOCUMENTS_STATE.set(constants.clone(), text.to_string(), 1);
+        DOCUMENTS_STATE.0.write().unwrap().workspace_dirs.push(dir.0.clone());
+
+        let refs = references(&constants, 1, 9, false);
+
+        DOCUMENTS_STATE.0.write().unwrap().workspace_dirs.retain(|path| path != &dir.0);
+        DOCUMENTS_STATE.close(&constants);
+        DOCUMENTS_STATE.close(&root);
+        DOCUMENTS_STATE.close(&other);
+
+        assert_eq!(refs.len(), 1);
+        assert_eq!(refs[0]["uri"], root);
+        assert_eq!(refs[0]["range"]["start"]["line"], 3);
     }
 
     #[test]

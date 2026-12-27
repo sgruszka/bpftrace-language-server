@@ -86,7 +86,7 @@ fn encode_hover_for_identifier(src: &SourceNode, text_doc: &Arc<TextDocument>) -
             return encode_hover_for_macro(&def);
         }
         if define_use {
-            let graphs = imports::collect_import_graphs(src.uri, text_doc, Some(imports));
+            let graphs = imports::collect_import_graphs(src.uri, text_doc, Some(imports), false);
             if let Some(def) = imports::find_c_define_definition(src, &graphs) {
                 return encode_hover_for_c_define(&def);
             }
@@ -449,7 +449,7 @@ pub fn encode_hover(content: JsonValue) -> JsonValue {
             || parser::is_location_offsetof_expression(&node, line_nr, char_nr).is_some())
     {
         let src = SourceNode { node: ident, ..src };
-        let graphs = imports::collect_import_graphs(&uri, &text_doc, None);
+        let graphs = imports::collect_import_graphs(&uri, &text_doc, None, false);
         if let Some(def) = imports::find_c_define_definition(&src, &graphs) {
             return encode_hover_for_c_define(&def);
         }

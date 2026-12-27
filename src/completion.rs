@@ -352,7 +352,7 @@ fn add_c_defines(
     let Some(doc) = DOCUMENTS_STATE.get(src.uri) else {
         return;
     };
-    let graphs = imports::collect_import_graphs(src.uri, &doc, Some(imports));
+    let graphs = imports::collect_import_graphs(src.uri, &doc, Some(imports), false);
     for def in imports::find_c_defines(src, &graphs) {
         let Some(item_info) = docs::get_details_for_c_define(&def) else {
             continue;
