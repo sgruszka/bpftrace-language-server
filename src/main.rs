@@ -6,6 +6,7 @@ use json::{self, JsonValue, object};
 use std::{
     collections::{HashMap, HashSet},
     io::{self, Read, Write},
+    path::PathBuf,
     sync::{Arc, LazyLock, Mutex, RwLock, mpsc},
     thread,
     time::{Duration, Instant},
@@ -52,11 +53,12 @@ impl TextDocument {
 
 pub struct DocumentsData {
     map: HashMap<String, Arc<TextDocument>>,
+    workspace_dirs: Vec<PathBuf>,
 }
 
 impl DocumentsData {
     fn new() -> Self {
-        Self { map: HashMap::new() }
+        Self { map: HashMap::new(), workspace_dirs: Vec::new() }
     }
 }
 
@@ -342,7 +344,25 @@ fn handle_notification(method: String, content: JsonValue) -> NotificationAction
     NotificationAction::None
 }
 
-fn encode_initalize_result() -> JsonValue {
+fn workspace_dirs(params: &JsonValue) -> Vec<PathBuf> {
+    let mut dirs: Vec<_> = if params["workspaceFolders"].is_array() {
+        params["workspaceFolders"]
+            .members()
+            .filter_map(|folder| folder["uri"].as_str().and_then(imports::uri_to_path))
+            .collect()
+    } else {
+        params["rootUri"].as_str().and_then(imports::uri_to_path).into_iter().collect()
+    };
+    dirs.sort();
+    dirs.dedup();
+    dirs
+}
+
+fn encode_initalize_result(content: &JsonValue) -> JsonValue {
+    let dirs = workspace_dirs(&content["params"]);
+    log_dbg!(PROTO, "Workspace directories: {dirs:?}");
+    DOCUMENTS_STATE.0.write().unwrap().workspace_dirs = dirs;
+
     let capabilities = object! {
         "textDocumentSync": 1,
         "hoverProvider": true,
@@ -939,7 +959,7 @@ fn publish_diagnostics(diag_results: DiagnosticsResutls) -> Option<JsonValue> {
 
 fn encode_message(id: LspRequestId, method: &str, content: JsonValue) -> JsonValue {
     let mut data = match method {
-        "initialize" => encode_initalize_result(),
+        "initialize" => encode_initalize_result(&content),
         "shutdown" => encode_shutdown(),
         "textDocument/hover" => hover::encode_hover(content),
         "textDocument/definition" => encode_definition(content),
@@ -1411,6 +1431,29 @@ mod tests {
     use super::*;
     use std::sync::atomic::{AtomicUsize, Ordering};
     static URI_COUNTER: AtomicUsize = AtomicUsize::new(0);
+
+    #[test]
+    fn test_workspace_dirs_from_root_uri() {
+        let params = object! { "rootUri": "file:///tmp/bpftrace%20scripts" };
+
+        assert_eq!(workspace_dirs(&params), [PathBuf::from("/tmp/bpftrace scripts")]);
+    }
+
+    #[test]
+    fn test_workspace_dirs_from_workspace_folders() {
+        let params = object! {
+            "rootUri": "file:///tmp/root",
+            "workspaceFolders": [
+                { "uri": "file:///tmp/scripts-a", "name": "a" },
+                { "uri": "file:///tmp/scripts-b", "name": "b" },
+            ],
+        };
+
+        assert_eq!(
+            workspace_dirs(&params),
+            [PathBuf::from("/tmp/scripts-a"), PathBuf::from("/tmp/scripts-b")]
+        );
+    }
 
     #[test]
     fn test_encode_source_location_from_bytes() {
