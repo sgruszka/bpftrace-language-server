@@ -261,19 +261,18 @@ fn add_block_variables(
         }
 
         let file_name = docs::source_file_name(def.uri);
-        let Some((detail, documentation)) =
-            docs::get_details_and_docs_for_variable(&name, &def.node, def.text, file_name)
+        let Some(item_info) = docs::get_details_for_variable(&name, &def.node, def.text, file_name)
         else {
             continue;
         };
 
         let mut item = object! {
-            "label": name.to_owned(),
+            "label": item_info.name,
             "kind": CompletionItemKind::Variable,
-            "detail": detail,
+            "detail": item_info.detail,
         };
-        if !documentation.is_empty() {
-            item["documentation"] = documentation.into();
+        if !item_info.docs.is_empty() {
+            item["documentation"] = item_info.docs.into();
         }
 
         let _ = items.push(item);
@@ -291,24 +290,23 @@ fn add_macro_parameters(vars: &[Node], text: &str, file_name: &str, items: &mut 
             continue;
         }
 
-        let Some((detail, documentation)) =
-            docs::get_details_and_docs_for_variable(name, var_node, text, file_name)
+        let Some(item_info) = docs::get_details_for_variable(name, var_node, text, file_name)
         else {
             continue;
         };
 
         // A bare name in the macro body resolves to the parameter.
         if let JsonValue::Array(entries) = items {
-            entries.retain(|item| item["label"] != name);
+            entries.retain(|item| item["label"] != item_info.name.as_str());
         }
 
         let mut item = object! {
-            "label": name.to_owned(),
+            "label": item_info.name,
             "kind": CompletionItemKind::Variable,
-            "detail": detail,
+            "detail": item_info.detail,
         };
-        if !documentation.is_empty() {
-            item["documentation"] = documentation.into();
+        if !item_info.docs.is_empty() {
+            item["documentation"] = item_info.docs.into();
         }
 
         let _ = items.push(item);
@@ -322,17 +320,17 @@ fn add_source_file_macros(src: &SourceNode, items: &mut JsonValue) {
 
     for entry in macros {
         for definition in entry.definitions() {
-            let Some((detail, documentation)) =
-                docs::get_details_and_docs_for_macro(&definition.node, src.text, file_name)
+            let Some(item_info) =
+                docs::get_details_for_macro(&definition.node, src.text, file_name)
             else {
                 continue;
             };
 
             let item = object! {
-                "label": entry.name(),
+                "label": item_info.name,
                 "kind": CompletionItemKind::Function,
-                "detail": detail,
-                "documentation": documentation,
+                "detail": item_info.detail,
+                "documentation": item_info.docs,
             };
 
             let _ = items.push(item);
@@ -362,63 +360,49 @@ fn add_c_defines(
     };
     let graphs = imports::collect_import_graphs(src.uri, &doc, Some(imports));
     for def in imports::find_c_defines(src, &graphs) {
-        let Some((detail, documentation)) = docs::get_details_and_docs_for_c_define(&def) else {
+        let Some(item_info) = docs::get_details_for_c_define(&def) else {
             continue;
         };
         let item = object! {
-            "label": def.define.name,
+            "label": item_info.name,
             "kind": CompletionItemKind::Constant,
-            "detail": detail,
-            "documentation": documentation,
+            "detail": item_info.detail,
+            "documentation": item_info.docs,
         };
         let _ = items.push(item);
     }
 }
 
 fn add_retval(probes: &Probes, items: &mut JsonValue) {
-    let (details, docs) =
-        docs::get_details_and_docs_by_btf(probes, vec!["retval"], false).unwrap_or_default();
+    let item_info = docs::get_details_by_btf(probes, vec!["retval"], false).unwrap_or_default();
 
     let retval_item = object! {
         "label": r#"retval"#,
         "kind" : CompletionItemKind::Keyword,
-        "detail": details,
+        "detail": item_info.detail,
         "documentation" : {
             "kind": "markdown",
-            "value": docs,
+            "value": item_info.docs,
         },
     };
     let _ = items.push(retval_item);
 }
 
-#[allow(clippy::collapsible_else_if)]
 fn add_args(probes: &Probes, items: &mut JsonValue) {
-    let mut details = String::new();
-    let mut docs = String::new();
-
-    if probes.properties.use_btf {
-        if let Some((btf_details, btf_docs)) =
-            docs::get_details_and_docs_by_btf(probes, vec!["args"], false)
-        {
-            details = btf_details;
-            docs = btf_docs;
-        }
+    let item_info = if probes.properties.use_btf {
+        docs::get_details_by_btf(probes, vec!["args"], false)
     } else {
-        if let Some((cmd_details, cmd_docs)) =
-            docs::get_details_and_docs_by_cmd(probes, vec!["args"], false)
-        {
-            details = cmd_details;
-            docs = cmd_docs;
-        }
+        docs::get_details_by_cmd(probes, vec!["args"], false)
     }
+    .unwrap_or_default();
 
     let completion_args = object! {
         "label": "args",
         "kind" : CompletionItemKind::Keyword,
-        "detail" : details,
+        "detail" : item_info.detail,
         "documentation" : {
             "kind": "markdown",
-            "value": docs,
+            "value": item_info.docs,
         },
     };
 

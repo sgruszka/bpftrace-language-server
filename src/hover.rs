@@ -52,26 +52,24 @@ fn encode_hover_for_builtin(node: &Node, text: &str) -> Option<JsonValue> {
 
 fn encode_hover_for_macro(src: &SourceNode) -> JsonValue {
     let file_name = docs::source_file_name(src.uri);
-    let Some((detail, documentation)) =
-        docs::get_details_and_docs_for_macro(&src.node, src.text, file_name)
-    else {
+    let Some(item_info) = docs::get_details_for_macro(&src.node, src.text, file_name) else {
         return object! { "result": JsonValue::Null };
     };
 
     object! {
         "result": {
-            "contents": format!("{detail}\n{documentation}"),
+            "contents": format!("{}\n{}", item_info.detail, item_info.docs),
         },
     }
 }
 
 fn encode_hover_for_c_define(def: &imports::SourceDefine) -> JsonValue {
-    let Some((detail, documentation)) = docs::get_details_and_docs_for_c_define(def) else {
+    let Some(item_info) = docs::get_details_for_c_define(def) else {
         return object! { "result": JsonValue::Null };
     };
     object! {
         "result": {
-            "contents": format!("{detail}\n{documentation}"),
+            "contents": format!("{}\n{}", item_info.detail, item_info.docs),
         },
     }
 }
@@ -175,15 +173,13 @@ fn encode_hover_for_variable_definition(
     text: &str,
     file_name: &str,
 ) -> JsonValue {
-    let Some((detail, documentation)) =
-        docs::get_details_and_docs_for_variable(var_name, def, text, file_name)
-    else {
+    let Some(item_info) = docs::get_details_for_variable(var_name, def, text, file_name) else {
         return object! { "result": JsonValue::Null };
     };
 
     object! {
         "result": {
-            "contents": format!("{detail}\n{documentation}"),
+            "contents": format!("{}\n{}", item_info.detail, item_info.docs),
         },
     }
 }
@@ -206,19 +202,17 @@ fn encode_hover_for_field_expression(
     let probes = Probes::new(probes_vec);
 
     let hover = if probes.btf_probe_args.is_some() {
-        let Some((details, docs)) = docs::get_details_and_docs_by_btf(&probes, field_expr, true)
-        else {
+        let Some(item_info) = docs::get_details_by_btf(&probes, field_expr, true) else {
             return empty_data;
         };
 
-        details + &docs
+        item_info.detail + &item_info.docs
     } else if !field_expr.is_empty() && field_expr[0] == "args" {
-        let Some((details, docs)) = docs::get_details_and_docs_by_cmd(&probes, field_expr, true)
-        else {
+        let Some(item_info) = docs::get_details_by_cmd(&probes, field_expr, true) else {
             return empty_data;
         };
 
-        details + &docs
+        item_info.detail + &item_info.docs
     } else {
         return empty_data;
     };

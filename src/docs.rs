@@ -12,28 +12,36 @@ use crate::parser;
 use crate::probes::Probes;
 use crate::{log_dbg, log_err};
 
+#[derive(Default)]
+pub struct ItemInfo {
+    pub name: String,
+    pub detail: String,
+    pub docs: String,
+}
+
 pub fn source_file_name(uri: &str) -> &str {
     let path = uri.strip_prefix("file://").unwrap_or(uri);
     Path::new(path).file_name().and_then(|name| name.to_str()).unwrap_or(path)
 }
 
-pub fn get_details_and_docs_for_c_define(def: &SourceDefine) -> Option<(String, String)> {
+pub fn get_details_for_c_define(def: &SourceDefine) -> Option<ItemInfo> {
     let directive = def.src.text.get(def.define.range.clone())?;
     let name = def.define.name;
     let file_name = source_file_name(def.src.uri);
     let line = crate::byte_to_position(def.src.text, def.define.range.start).row + 1;
-    Some((
-        format!("{name} - C macro"),
-        format!("Definition at {file_name}:{line}\n```c\n{directive}\n```"),
-    ))
+    Some(ItemInfo {
+        name: name.to_owned(),
+        detail: format!("{name} - C macro"),
+        docs: format!("Definition at {file_name}:{line}\n```c\n{directive}\n```"),
+    })
 }
 
-pub fn get_details_and_docs_for_variable(
+pub fn get_details_for_variable(
     var_name: &str,
     node: &Node,
     text: &str,
     file_name: &str,
-) -> Option<(String, String)> {
+) -> Option<ItemInfo> {
     let kind = match node.kind() {
         "map_variable" => "map variable",
         "scratch_variable" => "scratch variable",
@@ -42,19 +50,14 @@ pub fn get_details_and_docs_for_variable(
         }
         _ => return None,
     };
-    let detail = format!("{var_name} - {kind}");
     let location = format!("Definition at {file_name}:{}", node.start_position().row + 1);
-    let documentation = parser::node_to_variable_definition(node, text)
+    let docs = parser::node_to_variable_definition(node, text)
         .map(|definition| format!("{location}\n```\n{definition}\n```"))
         .unwrap_or(location);
-    Some((detail, documentation))
+    Some(ItemInfo { name: var_name.to_owned(), detail: format!("{var_name} - {kind}"), docs })
 }
 
-pub fn get_details_and_docs_for_macro(
-    node: &Node,
-    text: &str,
-    file_name: &str,
-) -> Option<(String, String)> {
+pub fn get_details_for_macro(node: &Node, text: &str, file_name: &str) -> Option<ItemInfo> {
     if node.kind() != "macro_definition" {
         return None;
     }
@@ -69,11 +72,9 @@ pub fn get_details_and_docs_for_macro(
         .collect::<Result<Vec<_>, _>>()
         .ok()?
         .join(", ");
-    let detail = format!("{name} - bpftrace macro");
     let line = node.start_position().row + 1;
-    let documentation =
-        format!("Definition at {file_name}:{line}\n```\nmacro {name}({parameters})\n```");
-    Some((detail, documentation))
+    let docs = format!("Definition at {file_name}:{line}\n```\nmacro {name}({parameters})\n```");
+    Some(ItemInfo { name: name.to_owned(), detail: format!("{name} - bpftrace macro"), docs })
 }
 
 fn is_anonymous_type(res_type: &BtfResolvedType) -> bool {
@@ -244,11 +245,7 @@ fn get_args_details(probes_vec: &[String]) -> String {
     }
 }
 
-pub fn get_details_and_docs_by_btf(
-    probes: &Probes,
-    field_expr: Vec<&str>,
-    hover: bool,
-) -> Option<(String, String)> {
+pub fn get_details_by_btf(probes: &Probes, field_expr: Vec<&str>, hover: bool) -> Option<ItemInfo> {
     log_dbg!(
         DOCUM,
         "Looking for details of field expression '{:?}' with probes '{:?}' using BTF",
@@ -256,15 +253,14 @@ pub fn get_details_and_docs_by_btf(
         probes.probes_vec
     );
 
-    if field_expr.is_empty() {
-        return None;
-    }
+    let name = field_expr.last()?.to_string();
 
     if probes.probes_vec.is_empty() {
-        return Some((
-            "".to_owned(),
-            "Probe list did not resolve to any probes, no valid arguments".to_owned(),
-        ));
+        return Some(ItemInfo {
+            name,
+            detail: String::new(),
+            docs: "Probe list did not resolve to any probes, no valid arguments".to_owned(),
+        });
     }
 
     let mut is_args = false;
@@ -284,7 +280,7 @@ pub fn get_details_and_docs_by_btf(
     let declaration = btf_item_to_str(&res_type, Some(&res_var));
     log_dbg!(DOCUM, "Found BTF variable declaration {}", declaration);
 
-    let mut details = String::new();
+    let mut detail = String::new();
     let mut docs = String::new();
 
     let c_open;
@@ -298,15 +294,15 @@ pub fn get_details_and_docs_by_btf(
     }
     //struct of all arguments of the traced function.
     if is_args {
-        details.push_str(&get_args_details(&probes.probes_vec));
+        detail.push_str(&get_args_details(&probes.probes_vec));
     } else if is_retval {
-        details.push_str(&format!("Return value of {}\n", func_name));
+        detail.push_str(&format!("Return value of {}\n", func_name));
         docs.push_str(&format!("{}{};{}\n", c_open, declaration, c_close));
     } else if res_type.actual_type.is_some() {
-        details = declaration;
-        details.push_str(":\n");
+        detail = declaration;
+        detail.push_str(":\n");
     } else {
-        details = format!("{}{};{}\n", c_open, declaration, c_close)
+        detail = format!("{}{};{}\n", c_open, declaration, c_close)
     }
 
     if let Some(actual_type) = res_type.actual_type {
@@ -320,14 +316,10 @@ pub fn get_details_and_docs_by_btf(
         docs.push_str(&format!("}}{};{}", if is_args { " args" } else { "" }, c_close));
     }
 
-    Some((details, docs))
+    Some(ItemInfo { name, detail, docs })
 }
 
-pub fn get_details_and_docs_by_cmd(
-    probes: &Probes,
-    field_expr: Vec<&str>,
-    hover: bool,
-) -> Option<(String, String)> {
+pub fn get_details_by_cmd(probes: &Probes, field_expr: Vec<&str>, hover: bool) -> Option<ItemInfo> {
     log_dbg!(
         DOCUM,
         "Looking for details of field expression '{:?}' with probes '{:?}' using command line",
@@ -335,15 +327,14 @@ pub fn get_details_and_docs_by_cmd(
         probes.probes_vec
     );
 
-    if field_expr.is_empty() {
-        return None;
-    }
+    let name = field_expr.last()?.to_string();
 
     if probes.probes_vec.is_empty() {
-        return Some((
-            "".to_owned(),
-            "Probe list did not resolve to any probes, no valid arguments".to_owned(),
-        ));
+        return Some(ItemInfo {
+            name,
+            detail: String::new(),
+            docs: "Probe list did not resolve to any probes, no valid arguments".to_owned(),
+        });
     }
 
     let probe_args = find_common_args_by_cmd(&probes.probes_vec)?;
@@ -360,11 +351,11 @@ pub fn get_details_and_docs_by_cmd(
         c_close = "\n";
     }
 
-    let mut details = String::new();
+    let mut detail = String::new();
     let mut docs = String::new();
 
     if field_expr.len() == 1 && field_expr[0] == "args" {
-        details = get_args_details(&probes.probes_vec);
+        detail = get_args_details(&probes.probes_vec);
 
         docs.push_str(&format!("{}struct {{\n", c_open));
         for arg in probe_args {
@@ -381,5 +372,5 @@ pub fn get_details_and_docs_by_cmd(
         docs.push_str(&format!("}} {};{}", res_var.name, c_close));
     }
 
-    Some((details, docs))
+    Some(ItemInfo { name, detail, docs })
 }
