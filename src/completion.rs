@@ -2169,7 +2169,7 @@ macro foo(value) {
         let result = encode_completion(json_content);
         assert!(result["result"]["items"].len() > 0);
 
-        let functions = vec!["build/", "deps/", "examples/", "bpftrace-language-server"];
+        let functions = vec!["build/", "examples/", "bpftrace-language-server"];
         check_completion_resutls(result, functions);
     }
 
