@@ -21,11 +21,7 @@ use crate::{
 };
 use crate::{log_dbg, log_vdbg};
 
-fn hover_from_completion_items(
-    items: &JsonValue,
-    item_name: &str,
-    include_name: bool,
-) -> Option<JsonValue> {
+fn hover_from_completion_items(items: &JsonValue, item_name: &str) -> Option<JsonValue> {
     let item = items.members().find(|item| item["label"] == item_name)?;
 
     log_dbg!(HOVER, "Hover for '{}'", item_name);
@@ -33,11 +29,7 @@ fn hover_from_completion_items(
     let detail = &item["detail"];
     let docs = &item["documentation"]["value"];
 
-    let hover = if include_name {
-        format!("{item_name} - {detail}\n\n{docs}")
-    } else {
-        format!("{detail}\n\n{docs}")
-    };
+    let hover = format!("{item_name} - {detail}\n\n{docs}");
     log_vdbg!(HOVER, "Hover:\n{:?}", hover);
 
     Some(object! {
@@ -55,7 +47,7 @@ fn encode_hover_for_builtin(node: &Node, text: &str) -> Option<JsonValue> {
     let mut items = JsonValue::new_array();
     bpftrace_stdlib_helpers(&mut items, bpftrace_major_minor_version());
 
-    hover_from_completion_items(&items, func, true)
+    hover_from_completion_items(&items, func)
 }
 
 fn encode_hover_for_macro(src: &SourceNode) -> JsonValue {
@@ -128,7 +120,7 @@ fn encode_hover_for_probe_provider(node: &Node, text: &str) -> JsonValue {
 
     let provider_name = provider_doc_name(provider);
 
-    let Some(hover) = hover_from_completion_items(&items, provider_name, true) else {
+    let Some(hover) = hover_from_completion_items(&items, provider_name) else {
         return empty_data;
     };
 
@@ -425,7 +417,7 @@ fn encode_hover_for_config_variable(node: &Node, text: &str) -> JsonValue {
     let mut items = JsonValue::new_array();
     bpftrace_config_variables(&mut items, bpftrace_major_minor_version());
 
-    let Some(hover) = hover_from_completion_items(&items, variable, false) else {
+    let Some(hover) = hover_from_completion_items(&items, variable) else {
         return empty_data;
     };
 
@@ -997,7 +989,7 @@ begin {
                 let result = encode_hover(json_content);
                 let hover = result["result"]["contents"].as_str().unwrap();
 
-                assert!(hover.starts_with("stack_mode - config variable\n"));
+                assert!(hover.starts_with("stack_mode - config variable\n\n"));
                 assert!(hover.contains("Sets the output format for `ustack` and `kstack`"));
             }
         }

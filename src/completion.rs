@@ -2400,6 +2400,9 @@ k:posix_acl_from_xattr {
 
         let result = encode_completion(json_content);
         assert!(result["result"]["items"].len() > 0);
+        for item in result["result"]["items"].members() {
+            assert_eq!(item["detail"], "config variable");
+        }
 
         let fields = vec![
             "stack_mode",

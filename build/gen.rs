@@ -372,7 +372,7 @@ pub fn bpftrace_config_variables(items: &mut json::JsonValue, this_version: (u16
             doc_item = DocItem::default();
             let (label, range) = parse_header(line.trim()).unwrap();
             doc_item.label = label.to_string();
-            doc_item.detail = format!("{} - config variable", label);
+            doc_item.detail = "config variable".to_owned();
             doc_item.version = parse_version(range).unwrap();
             collected_item = true;
 
