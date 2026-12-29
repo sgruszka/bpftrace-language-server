@@ -1,6 +1,7 @@
 use json::{self, JsonValue, object};
 use std::collections::HashMap;
 use std::fs;
+use std::path::Path;
 use std::sync::{Arc, OnceLock};
 use tree_sitter::{Node, Point};
 
@@ -659,31 +660,14 @@ fn encode_completion_for_probe_list(
     Some(data)
 }
 
-fn encode_completion_for_file_path(path: &str) -> Option<JsonValue> {
-    let mut head;
-    let mut tail = "";
+fn encode_completion_for_file_path(path: &str, base: &Path, for_import: bool) -> Option<JsonValue> {
+    let (head, tail) = path.rsplit_once('/').unwrap_or(("", path));
+    let head = if head.is_empty() && path.starts_with('/') { "/" } else { head };
+    let dir = base.join(head);
 
-    if path.is_empty() {
-        head = ".";
-    } else if path == "/" {
-        head = "/"
-    } else {
-        (head, tail) = path.rsplit_once("/").unwrap_or((path, ""));
+    log_dbg!(COMPL, "Listing files in '{}' with '{}'", dir.display(), tail);
 
-        if head.is_empty() {
-            if path.starts_with('/') {
-                head = "/";
-            } else {
-                head = ".";
-            }
-        }
-    }
-
-    let dir = &format!("{}/", head);
-
-    log_dbg!(COMPL, "Listing files in '{}' with '{}'", dir, tail);
-
-    let entries = fs::read_dir(dir).ok()?;
+    let entries = fs::read_dir(&dir).ok()?;
     let mut items = JsonValue::new_array();
 
     for entry in entries {
@@ -691,15 +675,13 @@ fn encode_completion_for_file_path(path: &str) -> Option<JsonValue> {
             continue;
         };
 
-        let Some(path_str) = path.to_str() else {
+        let Some(base_name) = path.file_name().and_then(|name| name.to_str()) else {
             continue;
         };
 
         // TODO symlinks,
-        if path.is_dir() || path.is_file() {
+        if path.is_dir() || (path.is_file() && (!for_import || base_name.ends_with(".bt"))) {
             // TOOD check if file is executable ?
-
-            let base_name = path_str.strip_prefix(dir).unwrap_or(path_str);
 
             let item = if path.is_dir() {
                 object! {
@@ -725,6 +707,16 @@ fn encode_completion_for_file_path(path: &str) -> Option<JsonValue> {
     };
 
     Some(data)
+}
+
+fn encode_completion_for_import_path(uri: &str, node: &Node, line_head: &str) -> Option<JsonValue> {
+    let start = node.start_position().column;
+    if line_head.len() >= node.end_position().column {
+        return None;
+    }
+    let path = line_head.get(start..)?.strip_prefix('"')?;
+    let file = imports::uri_to_path(uri)?;
+    encode_completion_for_file_path(path, file.parent()?, true)
 }
 
 fn encode_completion_for_user_space_functions(line_tokens: Vec<&str>) -> Option<JsonValue> {
@@ -797,7 +789,7 @@ fn encode_completion_for_user_probes(
     log_dbg!(COMPL, "line_tokens {:?} len {}", line_tokens, line_tokens.len());
 
     if line_tokens.len() == 2 {
-        return encode_completion_for_file_path(line_tokens[1]);
+        return encode_completion_for_file_path(line_tokens[1], Path::new("."), false);
     } else if line_tokens.len() >= 3 {
         return encode_completion_for_user_space_functions(line_tokens);
     }
@@ -1213,6 +1205,13 @@ pub fn encode_completion(content: JsonValue) -> JsonValue {
     {
         log_dbg!(COMPL, "Complete for line head: '{line_head}'");
         return encode_completion_for_line(line_head, &node, line_nr, char_nr);
+    }
+
+    if loc == SyntaxLocation::String
+        && parser::is_location_import_statement(&node, line_nr, char_nr).is_some()
+        && let Some(data) = encode_completion_for_import_path(&uri, &node, line_head)
+    {
+        return data;
     }
 
     encode_no_completion()

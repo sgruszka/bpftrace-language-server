@@ -81,6 +81,7 @@ pub fn parse(text: &str) -> Option<Tree> {
 pub enum SyntaxLocation {
     SourceFile,
     Comment,
+    String,
     ConfigBlock,
     ProbesList,
     Predicate,
@@ -131,7 +132,7 @@ fn node_to_syntax_location(node: &Node) -> SyntaxLocation {
     match node.kind() {
         "block_comment" => SyntaxLocation::Comment,
         "line_comment" => SyntaxLocation::Comment,
-        "string_literal" => SyntaxLocation::Comment, // For completion purpose this is equivalent
+        "string_literal" => SyntaxLocation::String,
         "config_block" => SyntaxLocation::ConfigBlock,
         "probes_list" => SyntaxLocation::ProbesList,
         "predicate" => SyntaxLocation::Predicate,
@@ -373,6 +374,15 @@ pub fn is_location_type<'t>(
     }
 
     type_node
+}
+
+pub fn is_location_import_statement<'t>(
+    main_node: &Node<'t>,
+    line_nr: usize,
+    char_nr: usize,
+) -> Option<Node<'t>> {
+    let node = position_to_node(main_node, line_nr, char_nr)?;
+    std::iter::successors(Some(node), Node::parent).find(|node| node.kind() == "import_statement")
 }
 
 fn identifier_at<'t>(main_node: &Node<'t>, line_nr: usize, char_nr: usize) -> Option<Node<'t>> {

@@ -960,6 +960,53 @@ macro value() {
     }
 
     #[test]
+    fn test_import_path_completion_relative_directory() {
+        let dir = TestDir::new();
+        let text = r#"
+import "libs/he";
+"#;
+        let root = dir.add_file("main.bt", text);
+        dir.add_file("libs/helper.bt", "");
+        dir.add_file("libs/README.md", "");
+        dir.add_file("libs/nested/other.bt", "");
+        DOCUMENTS_STATE.set(root.clone(), text.to_string(), 1);
+
+        let result = crate::completion::encode_completion(json::object! {
+            "params": {
+                "textDocument": { "uri": root.clone() },
+                "position": { "line": 1, "character": 15 },
+            }
+        });
+        assert!(result["result"]["items"].members().any(|item| item["label"] == "helper.bt"));
+        assert!(result["result"]["items"].members().any(|item| item["label"] == "nested/"));
+        assert!(!result["result"]["items"].members().any(|item| item["label"] == "README.md"));
+        DOCUMENTS_STATE.close(&root);
+    }
+
+    #[test]
+    fn test_import_path_completion_absolute_directory() {
+        let dir = TestDir::new();
+        let prefix = format!("import \"{}/libs/", dir.0.display());
+        let text = format!(
+            r#"
+{prefix}unused/file.bt";
+"#
+        );
+        let root = dir.add_file("scripts/main.bt", &text);
+        dir.add_file("libs/helper.bt", "");
+        DOCUMENTS_STATE.set(root.clone(), text, 1);
+
+        let result = crate::completion::encode_completion(json::object! {
+            "params": {
+                "textDocument": { "uri": root.clone() },
+                "position": { "line": 1, "character": prefix.encode_utf16().count() },
+            }
+        });
+        assert!(result["result"]["items"].members().any(|item| item["label"] == "helper.bt"));
+        DOCUMENTS_STATE.close(&root);
+    }
+
+    #[test]
     fn test_imported_macro_completion() {
         let dir = TestDir::new();
         let text = r#"
