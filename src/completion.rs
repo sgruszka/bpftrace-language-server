@@ -1070,6 +1070,14 @@ fn encode_completion_for_config_block() -> JsonValue {
 fn encode_completion_for_c_preproc(line_str: &str, cursor_col: usize) -> Option<JsonValue> {
     let line = line_str.get(..cursor_col)?.trim_start_matches([' ', '\t']);
     let prefix = line.strip_prefix('#')?.trim_start_matches([' ', '\t']);
+
+    if let Some(path) =
+        prefix.strip_prefix("include").and_then(|s| s.trim_start().strip_prefix('"'))
+        && !path.contains('"')
+    {
+        return encode_completion_for_file_path(path, Path::new("."), false);
+    }
+
     let start = cursor_col - line.len();
 
     if line_str[start..].starts_with("#!") || !prefix.bytes().all(|c| c.is_ascii_alphabetic()) {
@@ -1450,6 +1458,28 @@ begin {}
         let result = encode_completion(document_content_setup(text, 1, 0));
 
         check_completion_resutls_negative(&result, vec!["#include"]);
+    }
+
+    #[test]
+    fn test_preprocessor_completion_for_quoted_include_path() {
+        let text = r#"
+#include "src/
+begin {}
+"#;
+        let result = encode_completion(document_content_setup(text, 1, 14));
+
+        check_completion_resutls(result, vec!["parser.rs"]);
+    }
+
+    #[test]
+    fn test_preprocessor_completion_after_quoted_include_path() {
+        let text = r#"
+#include "src/parser.rs"
+begin {}
+"#;
+        let result = encode_completion(document_content_setup(text, 1, 24));
+
+        assert!(result["result"]["items"].is_empty());
     }
 
     #[test]
