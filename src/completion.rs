@@ -1075,15 +1075,10 @@ fn encode_completion_for_config_block() -> JsonValue {
     }
 }
 
-fn encode_completion_for_c_preproc(
-    line_str: &str,
-    _line_nr: usize,
-    char_nr: usize,
-) -> Option<JsonValue> {
-    let char_nr = char_nr.saturating_add(1);
-    let line = line_str.get(..char_nr)?.trim_start_matches([' ', '\t']);
+fn encode_completion_for_c_preproc(line_str: &str, cursor_col: usize) -> Option<JsonValue> {
+    let line = line_str.get(..cursor_col)?.trim_start_matches([' ', '\t']);
     let prefix = line.strip_prefix('#')?.trim_start_matches([' ', '\t']);
-    let start = char_nr - line.len();
+    let start = cursor_col - line.len();
 
     if line_str[start..].starts_with("#!") || !prefix.bytes().all(|c| c.is_ascii_alphabetic()) {
         return None;
@@ -1104,17 +1099,20 @@ fn encode_completion_for_c_preproc(
 
 #[allow(clippy::collapsible_else_if)]
 pub fn encode_completion(content: JsonValue) -> JsonValue {
-    let (uri, line_nr, char_nr) = unpack_text_document_info(content);
+    let (uri, line_nr, cursor_col) = unpack_text_document_info(content);
 
     let Some(text_doc) = DOCUMENTS_STATE.get(&uri) else {
         return encode_no_completion();
     };
 
-    // For completion look at place before the cursor.
-    let char_nr = char_nr.saturating_sub(1);
-    let char_nr = from_utf16_position(&text_doc.text, line_nr, char_nr);
+    let cursor_col = from_utf16_position(&text_doc.text, line_nr, cursor_col);
+    let line_str = text_doc.text.lines().nth(line_nr).unwrap_or_default();
+    let line_head = &line_str[..cursor_col];
 
-    let (text, loc, node, line_str) =
+    // Use the preceding character's byte offset for syntax lookup.
+    let char_nr = line_head.char_indices().next_back().map_or(0, |(col, _)| col);
+
+    let (text, loc, node, _) =
         get_document_state!(text_doc, line_nr, char_nr, encode_no_completion(), COMPL);
 
     if loc == SyntaxLocation::Action || loc == SyntaxLocation::Predicate {
@@ -1148,7 +1146,7 @@ pub fn encode_completion(content: JsonValue) -> JsonValue {
         //     }
         //     // We do not handle errors on syntax tree well yet, fallback to to manual
         //     // string parsing if not detect field expression
-        } else if let Some(args) = parser::is_args_or_retval(line_str, char_nr) {
+        } else if let Some(args) = parser::is_args_or_retval(line_head) {
             log_dbg!(COMPL, "Completion for args_or_retval: '{:?}'", args);
             if let Some(data) = encode_completion_for_args_or_retval(probes, &args) {
                 return data;
@@ -1163,7 +1161,7 @@ pub fn encode_completion(content: JsonValue) -> JsonValue {
 
     if loc == SyntaxLocation::SourceFile
         && node.has_error()
-        && let Some(args) = parser::is_args_or_retval(line_str, char_nr)
+        && let Some(args) = parser::is_args_or_retval(line_head)
     {
         log_dbg!(COMPL, "Parse error completion for args_or_retval: '{:?}'", args);
         if let Some(error_node) = parser::find_error_location(text, &node, line_nr, char_nr) {
@@ -1204,7 +1202,7 @@ pub fn encode_completion(content: JsonValue) -> JsonValue {
         && parser::in_c_preamble(&node, line_nr, char_nr)
     {
         log_dbg!(COMPL, "Completion for C preproc: {line_str}");
-        if let Some(compl) = encode_completion_for_c_preproc(line_str, line_nr, char_nr) {
+        if let Some(compl) = encode_completion_for_c_preproc(line_str, cursor_col) {
             return compl;
         }
     }
@@ -1213,14 +1211,6 @@ pub fn encode_completion(content: JsonValue) -> JsonValue {
         || (loc == SyntaxLocation::SourceFile
             && !parser::is_location_preamble_item(&node, text, line_nr, char_nr))
     {
-        let up_to_char = char_nr.saturating_add(1);
-        let line_head = if let Some(splited_line) = line_str.split_at_checked(up_to_char) {
-            let (head, _tail) = splited_line;
-            head
-        } else {
-            line_str
-        };
-
         log_dbg!(COMPL, "Complete for line head: '{line_head}'");
         return encode_completion_for_line(line_head, &node, line_nr, char_nr);
     }
@@ -1450,6 +1440,17 @@ begin {}
             labels,
             ["#include", "#define", "#if", "#ifdef", "#ifndef", "#elif", "#else", "#endif"]
         );
+    }
+
+    #[test]
+    fn test_preprocessor_completion_before_hash() {
+        let text = r#"
+#
+begin {}
+"#;
+        let result = encode_completion(document_content_setup(text, 1, 0));
+
+        check_completion_resutls_negative(&result, vec!["#include"]);
     }
 
     #[test]
@@ -2151,6 +2152,17 @@ macro foo(value) {
             "vfs_unlink",
         ];
         check_completion_resutls(result, functions);
+    }
+
+    #[test]
+    fn test_completion_for_uprobe_files_with_unicode() {
+        let text = r#"
+uprobe:src/𐐀/parser.rs
+"#;
+        let cursor = "uprobe:src/𐐀".encode_utf16().count();
+        let result = encode_completion(document_content_setup(text, 1, cursor));
+
+        check_completion_resutls(result, vec!["parser.rs"]);
     }
 
     #[cfg(all(test, feature = "live_system_tests"))]

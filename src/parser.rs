@@ -1735,10 +1735,8 @@ pub fn find_probe_in_probes_list<'t>(
     ret
 }
 
-pub fn is_args_or_retval(line_str: &str, char_nr: usize) -> Option<String> {
-    let line_upto_char = line_str.get(0..=char_nr)?;
-
-    let mut words = line_upto_char.rsplit([' ', '\t', '[', '{', '(', ',']);
+pub fn is_args_or_retval(line_head: &str) -> Option<String> {
+    let mut words = line_head.rsplit([' ', '\t', '[', '{', '(', ',']);
     let last_word = words.next()?;
 
     if last_word.starts_with("args.") || last_word.starts_with("args->") {
