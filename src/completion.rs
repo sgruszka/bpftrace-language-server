@@ -1,8 +1,8 @@
 use json::{self, JsonValue, object};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs;
-use std::path::Path;
-use std::sync::{Arc, OnceLock};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, LazyLock, OnceLock};
 use tree_sitter::{Node, Point};
 
 use crate::args;
@@ -719,6 +719,70 @@ fn encode_completion_for_import_path(uri: &str, node: &Node, line_head: &str) ->
     encode_completion_for_file_path(path, file.parent()?, true)
 }
 
+static INCLUDE_DIRS: LazyLock<Vec<PathBuf>> = LazyLock::new(|| {
+    let mut dirs = Vec::new();
+    if let Ok(release) = fs::read_to_string("/proc/sys/kernel/osrelease") {
+        let dir = Path::new("/lib/modules").join(release.trim());
+        let mut src = dir.join("source");
+        let mut obj = dir.join("build");
+        // Either directory can contain both source and generated headers.
+        if !src.is_dir() {
+            src = obj.clone();
+        }
+        if !obj.is_dir() {
+            obj = src.clone();
+        }
+
+        let arch = match std::env::consts::ARCH {
+            "x86_64" => "x86",
+            "aarch64" => "arm64",
+            "powerpc64" => "powerpc",
+            "s390x" => "s390",
+            "mips64" | "mips64r6" => "mips",
+            "loongarch64" => "loongarch",
+            "riscv64" => "riscv",
+            arch => arch,
+        };
+        let arch = std::env::var("ARCH").unwrap_or_else(|_| arch.to_owned());
+        let arch_dir = format!("arch/{arch}/include");
+
+        dirs.extend([
+            src.join(&arch_dir),
+            obj.join(&arch_dir).join("generated"),
+            src.join("include"),
+            obj.join("include"),
+            src.join(&arch_dir).join("uapi"),
+            obj.join(&arch_dir).join("generated/uapi"),
+            src.join("include/uapi"),
+            obj.join("include/uapi"),
+            obj.join("include/generated/uapi"),
+        ]);
+    }
+    dirs.extend([
+        PathBuf::from("/usr/local/include"),
+        PathBuf::from("/usr/include"),
+        PathBuf::from(format!("/usr/include/{}-linux-gnu", std::env::consts::ARCH)),
+    ]);
+    dirs
+});
+
+fn encode_completion_for_system_include_path(path: &str) -> JsonValue {
+    let mut items = JsonValue::new_array();
+    let mut seen = HashSet::new();
+
+    for dir in INCLUDE_DIRS.iter() {
+        if let Some(data) = encode_completion_for_file_path(path, dir, false) {
+            for item in data["result"]["items"].members() {
+                if seen.insert(item["label"].to_string()) {
+                    let _ = items.push(item.clone());
+                }
+            }
+        }
+    }
+
+    object! { "result": { "isIncomplete": true, "items": items } }
+}
+
 fn encode_completion_for_user_space_functions(line_tokens: Vec<&str>) -> Option<JsonValue> {
     assert!(line_tokens.len() > 2);
 
@@ -1071,11 +1135,18 @@ fn encode_completion_for_c_preproc(line_str: &str, cursor_col: usize) -> Option<
     let line = line_str.get(..cursor_col)?.trim_start_matches([' ', '\t']);
     let prefix = line.strip_prefix('#')?.trim_start_matches([' ', '\t']);
 
-    if let Some(path) =
-        prefix.strip_prefix("include").and_then(|s| s.trim_start().strip_prefix('"'))
-        && !path.contains('"')
-    {
-        return encode_completion_for_file_path(path, Path::new("."), false);
+    if let Some(path) = prefix.strip_prefix("include").map(str::trim_start) {
+        if let Some(path) = path.strip_prefix('"')
+            && !path.contains('"')
+        {
+            return encode_completion_for_file_path(path, Path::new("."), false);
+        }
+
+        if let Some(path) = path.strip_prefix('<')
+            && !path.contains('>')
+        {
+            return Some(encode_completion_for_system_include_path(path));
+        }
     }
 
     let start = cursor_col - line.len();
@@ -1478,6 +1549,36 @@ begin {}
 begin {}
 "#;
         let result = encode_completion(document_content_setup(text, 1, 24));
+
+        assert!(result["result"]["items"].is_empty());
+    }
+
+    #[test]
+    fn test_preprocessor_completion_for_system_include_path() {
+        let dir = std::env::current_dir().unwrap().join("src");
+        let prefix = format!("#include <{}/", dir.display());
+        let text = format!(
+            r#"
+{prefix}
+begin {{}}
+"#
+        );
+        let result =
+            encode_completion(document_content_setup(&text, 1, prefix.encode_utf16().count()));
+
+        assert_eq!(
+            result["result"]["items"].members().filter(|item| item["label"] == "parser.rs").count(),
+            1
+        );
+    }
+
+    #[test]
+    fn test_preprocessor_completion_after_system_include_path() {
+        let text = r#"
+#include <linux/bpf.h>
+begin {}
+"#;
+        let result = encode_completion(document_content_setup(text, 1, 22));
 
         assert!(result["result"]["items"].is_empty());
     }
