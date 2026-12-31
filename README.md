@@ -241,3 +241,27 @@ can be disabled globally or for an individual workspace. Use each extension's
 gear menu to select **Enable** or **Enable (Workspace)** as appropriate, then
 reload the window. See [VS Code's extension management documentation](https://code.visualstudio.com/docs/configure/extensions/extension-marketplace#enable-an-extension)
 for details.
+
+### Zed LSP configuration
+
+Install the [zed-bpftrace](https://github.com/sgruszka/zed-bpftrace) extension
+for syntax highlighting, filetype detection and language server integration.
+
+Install `bpftrace-language-server` as described in the [Installation](#installation)
+section and ensure it is in `PATH`. To install the extension from source,
+install Rust via [rustup](https://rustup.rs/) and clone the repository.
+
+```bash
+git clone https://github.com/sgruszka/zed-bpftrace.git
+```
+
+In the Zed Command Palette (`Ctrl+Shift+P`), run **zed: install dev extension**
+and select the cloned `zed-bpftrace` directory. See Zed's
+[local extension development documentation](https://zed.dev/docs/extensions/developing-extensions#developing-an-extension-locally)
+for build requirements.
+
+Open a `.bt` file. Zed should detect the `bpftrace` language and start
+`bpftrace-language-server` automatically.
+
+If the server does not start, run **zed: open log** from the Command Palette
+to check for errors.
