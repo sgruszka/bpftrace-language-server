@@ -75,6 +75,11 @@ This capability setup is known to work with bpftrace 0.25 and later.
 See the [client configuration](#using-custom-command) section to configure
 `bpftrace-language-server` to use the local copy.
 
+**Note:** bpftrace binaries from [GitHub releases](https://github.com/bpftrace/bpftrace/releases)
+are AppImages. Capabilities set with `setcap` on an AppImage do not propagate to
+the bpftrace process. Use a distribution package, build bpftrace from source, or
+use one of the privilege options below.
+
 ### Option 2: sudo
 
 Determine the username and `bpftrace` path:
